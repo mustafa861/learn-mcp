@@ -15,7 +15,7 @@ All tools meet requirements. Node.js 24.23.0 is above the minimum required versi
 
 | Check | Passed? | What I Read |
 |-------|---------|-------------|
-| 1. Git and GitHub | Partial (forked & cloned; commit/tag/push done below) | - |
+| 1. Git and GitHub | Yes: I forked, cloned, committed, tagged step-00-done and pushed myself in GitHub Desktop | - |
 | 2. The Terminal | Yes | I ran node --version (v24.23.0), npm --version (11.6.2), git --version (2.52.0) and npx wrangler --version (4.171.0) myself in Command Prompt. I set STOCKROOM_ENV=dev, read it back with echo and got "dev". In a new Command Prompt window the echo did not show it. |
 | 3. Reading TypeScript | Yes, after the concepts were explained to me (not a clean first-try pass) | I read the checkStock function and its concepts (zod schema, safeParse, await, res.ok). I still plan to read lessons 13.1 and 14.8 later. |
 | 4. HTTP, JSON and APIs | Yes | I ran curl.exe -i https://api.github.com/repos/panaversity/learn-mcp myself. Status 200 OK, content-type application/json, default_branch "main". A missing repo would give 404. |
