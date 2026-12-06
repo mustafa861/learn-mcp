@@ -21,7 +21,7 @@ This runs `wrangler types && tsc` to generate Worker types and type-check the co
 
 ### Local Development
 
-**Note:** `wrangler dev` failed on my Windows machine with a "write EOF" error. This appears to be a Wrangler issue on Windows, not a problem with the server code. If it works on your machine, run:
+**Note:** `wrangler dev` failed on my Windows machine with a "write EOF" error. The same error also happened with wrangler types, so I do not know the exact cause. If it works on your machine, run:
 
 ```bash
 npm run dev
@@ -34,16 +34,13 @@ The server should start at `http://localhost:8787/mcp`
 **Since local dev failed, I tested the deployed server instead:**
 
 1. **With the MCP Inspector:**
-   - Go to https://inspector.mcp.run/
-   - Connect to: `https://learn-mcp-step-01.muhammadmustafa.workers.dev/mcp`
-   - List tools: You'll see `greet` and `get_time`
-   - Call `greet` with `{ "name": "Muhammad" }`
-   - Call `get_time` with `{ "timezone": "Asia/Karachi" }`
+   I ran npx @modelcontextprotocol/inspector locally, added my deployed server as a Streamable HTTP server with the /mcp URL, listed the tools, and called greet (name: mustafa) and get_time (timezone: Asia/Karachi). Both worked.
 
 2. **In Claude:**
-   - Add as custom connector under Customize → Connectors
-   - Test prompt: "Please greet me by name. My name is Muhammad."
-   - Claude calls the greet tool and responds with the greeting
+   I added the server as a custom connector in Claude (Plus menu, Plugins, Add or manage plugins). Test prompt: 'Use the greet tool to greet Adnan.' Claude called greet and replied 'Hello, Adnan! Welcome to the MCP server.'
+
+3. **ChatGPT:**
+   I added the server as a custom MCP server in ChatGPT and called greet. The screenshot is chatgpt.png.
 
 ### Deployment
 
@@ -70,12 +67,12 @@ The deploy command outputs your Worker's URL. The MCP endpoint is at `/mcp`.
 
 ## What I Learned
 
-(to be filled in)
+I learned how to build a small MCP server with two tools, deploy it to Cloudflare Workers, and test it with the MCP Inspector and in Claude and ChatGPT.
 
 ## What Was Hard
 
-(to be filled in)
+Local wrangler dev kept failing with "write EOF" on my Windows machine, and I once typed the wrong URL in the Inspector. I got past it by deploying directly and testing the live URL.
 
 ## What I Will Learn Next
 
-(to be filled in)
+I will learn TypeScript and SQL basics, then move on to Step 02 (tool design).
