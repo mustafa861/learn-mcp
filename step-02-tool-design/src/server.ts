@@ -8,11 +8,9 @@ import { deleteNoteTool } from "./tools/delete-note.js";
  * Factory function that creates a fresh MCP server for each request.
  * This ensures no state is shared between requests.
  *
- * The context parameter provides access to the Worker's env (including NOTES KV).
+ * The env parameter provides access to the Worker's KV namespace (NOTES).
  */
-export function createMcpServer(ctx: any): McpServer {
-  const env = ctx.env as Env;
-
+export function createMcpServer(env: Env): McpServer {
   const server = new McpServer({
     name: "learn-mcp-step-02",
     version: "1.0.0",

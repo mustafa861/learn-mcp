@@ -43,10 +43,10 @@ Tested in:
 ## Reflection
 
 **What I learned:**
-[WRITE IN YOUR OWN WORDS: What did you learn about tool design, structured output, annotations, KV storage, etc.?]
+I learned tool design, structured output and KV storage.
 
 **What was hard and how I got past it:**
-[WRITE IN YOUR OWN WORDS: What challenges did you face? How did you overcome them? What would you do differently next time?]
+The hard part was env.NOTES error and I fixed it with the help of Claude.
 
 **What I will learn next on my own:**
-[WRITE IN YOUR OWN WORDS: What topics from this step do you want to explore deeper? What related skills will you study?]
+Next I will learn step 3.
