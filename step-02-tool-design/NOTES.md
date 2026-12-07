@@ -1,6 +1,6 @@
 # Step 02: Designing Good Tools - Notes
 
-**Live MCP URL:** [PASTE YOUR DEPLOYED URL HERE - should be https://learn-mcp-step-02.YOUR-SUBDOMAIN.workers.dev/mcp]
+**Live MCP URL:** https://learn-mcp-step-02.muhammadmustafa07.workers.dev/mcp
 
 ## How to Run, Test and Deploy
 
