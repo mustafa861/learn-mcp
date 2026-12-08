@@ -1,7 +1,6 @@
 # Step 01: Hello World - Notes
 
-**Live MCP URL:** https://learn-mcp-step-01.muhammadmustafa.workers.dev/mcp
-
+**Live MCP URL:** https://learn-mcp-step-01.muhammadmustafa07.workers.dev/mcp
 ## How to Run, Test and Deploy
 
 ### Setup
