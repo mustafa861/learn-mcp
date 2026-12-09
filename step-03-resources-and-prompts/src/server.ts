@@ -7,6 +7,13 @@ import { deleteNoteTool } from "./tools/delete-note.js";
 
 type NoteVariables = { id: string };
 
+type NoteRecord = {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: string;
+};
+
 /**
  * Factory function that creates a fresh MCP server for each request.
  * This ensures no state is shared between requests.
@@ -50,7 +57,28 @@ export function createMcpServer(env: Env): McpServer {
   // Using a resource template: note://{id}
   server.registerResource(
     "note",
-    new ResourceTemplate("note://{id}", { list: undefined }),
+    new ResourceTemplate("note://{id}", {
+      list: async () => {
+        const { keys } = await env.NOTES.list();
+        const notes = await Promise.all(
+          keys.map(async (key) => env.NOTES.get<NoteRecord>(key.name, "json"))
+        );
+
+        return {
+          resources: keys
+            .map((key, index) => ({ key, note: notes[index] }))
+            .filter(
+              (entry): entry is { key: typeof keys[number]; note: NoteRecord } =>
+                entry.note !== null
+            )
+            .map(({ key, note }) => ({
+              uri: `note://${key.name}`,
+              name: note.title,
+              mimeType: "text/plain",
+            })),
+        };
+      },
+    }),
     {
       title: "Note",
       description: "A single note by its ID",
