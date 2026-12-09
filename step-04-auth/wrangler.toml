@@ -1,0 +1,10 @@
+name = "learn-mcp-step-04"
+main = "src/index.ts"
+compatibility_date = "2026-12-09"
+
+[observability]
+enabled = true
+
+[[kv_namespaces]]
+binding = "NOTES"
+id = "47baff8cfffa4ca3bf47a63ea5aaf70c"
