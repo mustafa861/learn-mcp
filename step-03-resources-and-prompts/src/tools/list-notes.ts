@@ -36,20 +36,23 @@ export const listNotesTool = {
       }
 
       // Fetch all notes
-      const notes = await Promise.all(
-        keys.map(async (key) => {
-          const note = await env.NOTES.get(key.name, "json");
-          return note;
-        })
+      const notes = (
+        await Promise.all(keys.map((key) => env.NOTES.get(key.name, "json")))
+      ).filter(
+        (n): n is { id: string; title: string; content: string; createdAt: string } =>
+          n !== null && typeof n === "object"
       );
 
-      const summary = `Found ${notes.length} note${notes.length === 1 ? "" : "s"}.`;
+      const shown = notes.slice(0, 20);
+      const lines = shown.map((n) => `- ${n.id}: ${n.title}`);
+      const more = notes.length > 20 ? `\n...and ${notes.length - 20} more.` : "";
+      const text = `Found ${notes.length} note${notes.length === 1 ? "" : "s"}.\n${lines.join("\n")}${more}`;
 
       return {
         content: [
           {
             type: "text" as const,
-            text: summary,
+            text,
           },
         ],
         structuredContent: notes,
