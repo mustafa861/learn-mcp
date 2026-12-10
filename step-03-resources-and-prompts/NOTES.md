@@ -68,14 +68,11 @@ For clients that don't show resources/prompts:
 
 ## Reflection
 
-**What I learned:**
-I learned about the three MCP primitives (tools, resources, prompts), how to publish resources with templates, register prompts with arguments, and emit list-changed notifications.
+## Reflection
 
-**What was hard and how I got past it:**
-The hard part was understanding the resource template callback types and the notify pattern for list-changed events. I fixed the type issues by using `Record<string, string | string[]>` for variables.
-
-**What I will learn next on my own:**
-Next I will learn step 4 (Authentication with Better Auth and D1).
+- Learned: MCP has three primitives: tools (the model chooses), resources (the app or user attaches data) and prompts (the user picks). I published notes as note://{id} resources and added a summarize_notes prompt.
+- Hard part: Claude did not show my notes in its attach menu because resources/list returned 0 items (I only had a template). I checked with the MCP Inspector, added a list callback, redeployed, and the notes then appeared under Files.
+- Next: I will learn how skills served over MCP (step 10) replace prompts, and how to add sign-in so each user only sees their own notes (step 4).
 
 ## Feature Classification
 
