@@ -1,0 +1,23 @@
+name = "learn-mcp-step-04"
+main = "src/index.ts"
+compatibility_date = "2026-12-11"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[vars]
+BETTER_AUTH_URL = "https://learn-mcp-step-04.muhammadmustafa07.workers.dev"
+
+[[kv_namespaces]]
+binding = "NOTES"
+id = "47baff8cfffa4ca3bf47a63ea5aaf70c"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "learn-mcp-step-04-auth"
+database_id = "3e1a6faf-1309-49a0-b083-0e56a62b2f3e"
+migrations_dir = "migrations"
+
+[alias]
+"zod/v4" = "./node_modules/zod/index.js"

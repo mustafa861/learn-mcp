@@ -1,0 +1,1 @@
+This folder contains the built output assets for the worker "learn-mcp-step-04" generated at 2026-12-12T12:47:50.094Z.
