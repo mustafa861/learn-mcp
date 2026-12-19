@@ -1,0 +1,19 @@
+name = "learn-mcp-step-05"
+main = "src/index.ts"
+compatibility_date = "2026-12-11"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[vars]
+BETTER_AUTH_URL = "https://learn-mcp-step-05.muhammadmustafa07.workers.dev"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "learn-mcp-step-05-auth"
+database_id = "802eab84-9463-407e-9e71-0189ee5db7ac"
+migrations_dir = "migrations"
+
+[alias]
+"zod/v4" = "./node_modules/zod/index.js"
