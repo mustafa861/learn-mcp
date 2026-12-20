@@ -1,0 +1,442 @@
+import type { QueryResultRow } from "pg";
+import { withDatabase, type DbClient } from "./db.js";
+import type { Identity } from "./identity.js";
+import {
+  businessQuestions,
+  type BusinessQuestionName,
+} from "./sales-questions.js";
+
+export type SalesToolResult = {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+};
+
+type SchemaColumnRow = QueryResultRow & {
+  schema_name: string;
+  table_name: string;
+  column_name: string;
+  data_type: string;
+  is_nullable: boolean;
+};
+
+type SchemaConstraintRow = QueryResultRow & {
+  schema_name: string;
+  table_name: string;
+  constraint_name: string;
+  constraint_type: string;
+  definition: string;
+};
+
+type SchemaTable = {
+  schema: string;
+  name: string;
+  columns: Array<{ name: string; type: string; nullable: boolean }>;
+  constraints: Array<{ name: string; type: string; definition: string }>;
+};
+
+type CompareAuditRow = QueryResultRow & {
+  flat_rows: number;
+  normalized_items: number;
+  flat_revenue: string;
+  normalized_revenue: string;
+  multi_product_rows: number;
+  customers_with_multiple_cities: number;
+};
+
+type CityConflictRow = QueryResultRow & {
+  customer_email: string;
+  cities: string;
+};
+
+const constraintLabels: Record<string, string> = {
+  p: "primary_key",
+  u: "unique",
+  f: "foreign_key",
+  c: "check",
+  x: "exclusion",
+};
+
+const compareAuditSql = `
+  WITH flat AS (
+    SELECT *
+    FROM staging.flat_sales
+    WHERE order_id IN (
+      SELECT order_id
+      FROM orders
+      WHERE org_id = $1
+    )
+  )
+  SELECT
+    (SELECT COUNT(*)::int FROM flat) AS flat_rows,
+    (SELECT COUNT(*)::int FROM order_items WHERE org_id = $1) AS normalized_items,
+    (SELECT COALESCE(SUM(unit_price * quantity), 0)::numeric(12, 2) FROM flat) AS flat_revenue,
+    (SELECT COALESCE(SUM(quantity * unit_price), 0)::numeric(12, 2) FROM order_items WHERE org_id = $1) AS normalized_revenue,
+    (SELECT COUNT(*)::int FROM flat WHERE position(';' in product_names) > 0) AS multi_product_rows,
+    (SELECT COUNT(*)::int FROM (
+       SELECT customer_email
+       FROM flat
+       GROUP BY customer_email
+       HAVING COUNT(DISTINCT customer_city) > 1
+     ) AS conflicts) AS customers_with_multiple_cities;
+`;
+
+const cityConflictSql = `
+  WITH flat AS (
+    SELECT *
+    FROM staging.flat_sales
+    WHERE order_id IN (
+      SELECT order_id
+      FROM orders
+      WHERE org_id = $1
+    )
+  )
+  SELECT
+    customer_email,
+    string_agg(DISTINCT customer_city, ', ' ORDER BY customer_city) AS cities
+  FROM flat
+  GROUP BY customer_email
+  HAVING COUNT(DISTINCT customer_city) > 1
+  ORDER BY customer_email;
+`;
+
+function textResult(text: string, isError = false): SalesToolResult {
+  return {
+    content: [{ type: "text", text }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function safeMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted connection string]")
+    .replace(/password=\S+/gi, "password=[redacted]");
+}
+
+async function readOnly<T>(
+  client: DbClient,
+  work: () => Promise<T>,
+): Promise<T> {
+  await client.query("BEGIN READ ONLY");
+  try {
+    return await work();
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+  }
+}
+
+export async function describeSchema(
+  env: Env,
+  _identity: Identity,
+): Promise<SalesToolResult> {
+  try {
+    const tables = await withDatabase(env, (client) =>
+      readOnly(client, async () => {
+        const columns = await client.query<SchemaColumnRow>(`
+          SELECT
+            namespaces.nspname AS schema_name,
+            relations.relname AS table_name,
+            attributes.attname AS column_name,
+            format_type(attributes.atttypid, attributes.atttypmod) AS data_type,
+            NOT attributes.attnotnull AS is_nullable
+          FROM pg_catalog.pg_class AS relations
+          JOIN pg_catalog.pg_namespace AS namespaces
+            ON namespaces.oid = relations.relnamespace
+          JOIN pg_catalog.pg_attribute AS attributes
+            ON attributes.attrelid = relations.oid
+           AND attributes.attnum > 0
+           AND NOT attributes.attisdropped
+          WHERE relations.relkind = 'r'
+            AND namespaces.nspname IN ('public', 'staging')
+            AND relations.relname <> 'schema_migrations'
+          ORDER BY namespaces.nspname, relations.relname, attributes.attnum;
+        `);
+
+        const constraints = await client.query<SchemaConstraintRow>(`
+          SELECT
+            namespaces.nspname AS schema_name,
+            relations.relname AS table_name,
+            cons.conname AS constraint_name,
+            cons.contype::text AS constraint_type,
+            pg_get_constraintdef(cons.oid) AS definition
+          FROM pg_catalog.pg_constraint AS cons
+          JOIN pg_catalog.pg_class AS relations
+            ON relations.oid = cons.conrelid
+          JOIN pg_catalog.pg_namespace AS namespaces
+            ON namespaces.oid = relations.relnamespace
+          WHERE namespaces.nspname IN ('public', 'staging')
+            AND relations.relname <> 'schema_migrations'
+          ORDER BY
+            namespaces.nspname,
+            relations.relname,
+            CASE cons.contype
+              WHEN 'p' THEN 1
+              WHEN 'u' THEN 2
+              WHEN 'f' THEN 3
+              WHEN 'c' THEN 4
+              ELSE 5
+            END,
+            cons.conname;
+        `);
+
+        const byName = new Map<string, SchemaTable>();
+
+        const tableFor = (schema: string, name: string): SchemaTable => {
+          const key = `${schema}.${name}`;
+          const existing = byName.get(key);
+          if (existing) return existing;
+          const table: SchemaTable = {
+            schema,
+            name,
+            columns: [],
+            constraints: [],
+          };
+          byName.set(key, table);
+          return table;
+        };
+
+        for (const row of columns.rows) {
+          tableFor(row.schema_name, row.table_name).columns.push({
+            name: row.column_name,
+            type: row.data_type,
+            nullable: row.is_nullable,
+          });
+        }
+
+        for (const row of constraints.rows) {
+          tableFor(row.schema_name, row.table_name).constraints.push({
+            name: row.constraint_name,
+            type: constraintLabels[row.constraint_type] ?? row.constraint_type,
+            definition: row.definition,
+          });
+        }
+
+        return Array.from(byName.values());
+      }),
+    );
+
+    if (tables.length === 0) {
+      return textResult("No application tables were found. Apply the migrations first.", true);
+    }
+
+    const constraintOrder = (type: string): number => {
+      if (type === "primary_key") return 0;
+      if (type === "foreign_key") return 1;
+      return 2;
+    };
+
+    const tableBlocks = tables.map((table) => {
+      const columns = table.columns
+        .map(
+          (column) =>
+            `${column.name} ${column.type}${column.nullable ? "" : " NOT NULL"}`,
+        )
+        .join(", ");
+      const constraints = [...table.constraints]
+        .sort((a, b) => constraintOrder(a.type) - constraintOrder(b.type))
+        .map(
+          (constraint) =>
+            `Constraints: ${constraint.type}: ${constraint.definition}`,
+        );
+      return [
+        `${table.schema}.${table.name}`,
+        `Columns: ${columns}`,
+        ...constraints,
+      ].join("\n");
+    });
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: [`Found ${tables.length} tables.`, ...tableBlocks].join("\n"),
+        },
+      ],
+      structuredContent: {
+        tableCount: tables.length,
+        tables,
+      },
+    };
+  } catch (error) {
+    return textResult(`Could not describe the schema: ${safeMessage(error)}`, true);
+  }
+}
+
+export async function answerBusinessQuestion(
+  env: Env,
+  identity: Identity,
+  question: BusinessQuestionName,
+): Promise<SalesToolResult> {
+  const definition = businessQuestions[question];
+  if (!definition) {
+    return textResult(`Unknown business question "${question}".`, true);
+  }
+
+  try {
+    const rows = await withDatabase(env, (client) =>
+      readOnly(client, async () => {
+        const result = await client.query<QueryResultRow>(
+          definition.normalizedSql,
+          [identity.orgId],
+        );
+        return result.rows;
+      }),
+    );
+
+    const preview = rows
+      .map((row) => JSON.stringify(row))
+      .join("\n");
+    const text = rows.length === 0
+      ? `${definition.description} No rows returned for this company.`
+      : `${definition.description} Returned ${rows.length} row${rows.length === 1 ? "" : "s"}.${preview ? `\n${preview}` : ""}`;
+
+    return {
+      content: [{ type: "text", text }],
+      structuredContent: {
+        question,
+        description: definition.description,
+        rowCount: rows.length,
+        rows,
+      },
+    };
+  } catch (error) {
+    return textResult(
+      `Could not answer the business question: ${safeMessage(error)}`,
+      true,
+    );
+  }
+}
+
+export async function compareDesigns(
+  env: Env,
+  identity: Identity,
+  question: BusinessQuestionName,
+): Promise<SalesToolResult> {
+  const definition = businessQuestions[question];
+  if (!definition) {
+    return textResult(`Unknown business question "${question}".`, true);
+  }
+
+  try {
+    const compared = await withDatabase(env, (client) =>
+      readOnly(client, async () => {
+        const flat = await client.query<QueryResultRow>(
+          definition.flatSql,
+          [identity.orgId],
+        );
+        const normalized = await client.query<QueryResultRow>(
+          definition.normalizedSql,
+          [identity.orgId],
+        );
+        const audit = await client.query<CompareAuditRow>(
+          compareAuditSql,
+          [identity.orgId],
+        );
+        const conflicts = await client.query<CityConflictRow>(
+          cityConflictSql,
+          [identity.orgId],
+        );
+
+        return {
+          flatRows: flat.rows,
+          normalizedRows: normalized.rows,
+          audit: audit.rows[0],
+          cityConflicts: conflicts.rows,
+        };
+      }),
+    );
+
+    if (!compared.audit) {
+      return textResult("The comparison audit returned no rows.", true);
+    }
+
+    const revenueDifference =
+      Number(compared.audit.normalized_revenue) -
+      Number(compared.audit.flat_revenue);
+    const flatDemoRowsMissing = compared.flatRows.length === 0;
+    const anomalies: string[] = [];
+
+    if (flatDemoRowsMissing) {
+      anomalies.push(
+        "This company has no flat demo rows. Run the seed script for this company (for example `npm run db:seed -- --org <orgId>`) to add matching demo rows.",
+      );
+    }
+
+    if (compared.audit.multi_product_rows > 0) {
+      anomalies.push(
+        `The flat sheet puts several products in one cell in ${compared.audit.multi_product_rows} order${compared.audit.multi_product_rows === 1 ? "" : "s"}; its totals count that cell once.`,
+      );
+    }
+
+    if (compared.audit.flat_rows !== compared.audit.normalized_items) {
+      anomalies.push(
+        `The flat sheet has ${compared.audit.flat_rows} rows; the normalized tables have ${compared.audit.normalized_items} order items.`,
+      );
+    }
+
+    if (compared.audit.customers_with_multiple_cities > 0) {
+      const details = compared.cityConflicts
+        .map((row) => `${row.customer_email} (${row.cities})`)
+        .join("; ");
+      anomalies.push(
+        `The flat sheet gives ${compared.audit.customers_with_multiple_cities} customer${compared.audit.customers_with_multiple_cities === 1 ? "" : "s"} more than one city${details ? `: ${details}` : ""}. The normalized customers table keeps one city from the latest order.`,
+      );
+    }
+
+    if (revenueDifference !== 0) {
+      anomalies.push(
+        `Flat revenue is ${compared.audit.flat_revenue}; normalized revenue is ${compared.audit.normalized_revenue}; the difference is ${revenueDifference.toFixed(2)}.`,
+      );
+    }
+
+    if (compared.flatRows.length !== compared.normalizedRows.length) {
+      anomalies.push(
+        `The flat query returned ${compared.flatRows.length} rows; the normalized query returned ${compared.normalizedRows.length}.`,
+      );
+    }
+
+    if (anomalies.length === 0) {
+      anomalies.push(
+        "No row-count or revenue difference was detected for this question; compare the row groupings for the design effect.",
+      );
+    }
+
+    const text = [
+      `${definition.description}`,
+      `Flat result: ${compared.flatRows.length} row${compared.flatRows.length === 1 ? "" : "s"}. Normalized result: ${compared.normalizedRows.length} row${compared.normalizedRows.length === 1 ? "" : "s"}.`,
+      ...anomalies.map((anomaly) => `- ${anomaly}`),
+      `Flat comparison note: ${definition.flatNote}`,
+      "The flat sheet has no company column; comparison rows are matched by the order IDs in this company.",
+    ].join("\n");
+
+    return {
+      content: [{ type: "text", text }],
+      structuredContent: {
+        question,
+        description: definition.description,
+        flatNote: definition.flatNote,
+        flatDemoRowsMissing,
+        flatRows: compared.flatRows,
+        normalizedRows: compared.normalizedRows,
+        summary: {
+          flatRows: compared.audit.flat_rows,
+          normalizedItems: compared.audit.normalized_items,
+          flatRevenue: compared.audit.flat_revenue,
+          normalizedRevenue: compared.audit.normalized_revenue,
+          revenueDifference: revenueDifference.toFixed(2),
+          multiProductRows: compared.audit.multi_product_rows,
+          customersWithMultipleCities:
+            compared.audit.customers_with_multiple_cities,
+        },
+        cityConflicts: compared.cityConflicts,
+        anomalies,
+      },
+    };
+  } catch (error) {
+    return textResult(
+      `Could not compare the designs: ${safeMessage(error)}`,
+      true,
+    );
+  }
+}
