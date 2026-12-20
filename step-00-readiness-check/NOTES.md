@@ -21,7 +21,7 @@ All tools meet requirements. Node.js 24.23.0 is above the minimum required versi
 | 4. HTTP, JSON and APIs | Yes | I ran curl.exe -i https://api.github.com/repos/panaversity/learn-mcp myself. Status 200 OK, content-type application/json, default_branch "main". A missing repo would give 404. |
 | 5. SQL basics | Understood after explanation; answer prepared with Claude's help; will retake on my own later | Will study: 19.2, 19.3 |
 | 6. Keeping secrets safe | Practical done by me (found the .dev.vars lines in .gitignore); answers prepared with Claude's help; will retake the questions on my own later | - |
-| 7. Working with Claude in a Claude project | Partial: I do not have Claude Desktop, so I did this in a Claude Code terminal session instead of a Claude app project. I turned off auto mode, added deny rules for git commit and git push with /permissions, and asked Claude which folders and permissions it can use; its answer matched my settings. I did not create a Claude app project. | - |
+| 7. Working with Claude in a Claude project | yes|I know the basics of working in a Claude project. I currently use claudecode free with openrouter or open code and would like to try a paid plan later.|
 
 ## Check 2 answer
 
