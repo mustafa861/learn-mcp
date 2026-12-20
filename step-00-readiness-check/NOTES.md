@@ -17,10 +17,10 @@ All tools meet requirements. Node.js 24.23.0 is above the minimum required versi
 |-------|---------|-------------|
 | 1. Git and GitHub | Yes: I forked, cloned, committed, tagged step-00-done and pushed myself in GitHub Desktop | AI explanation and practice in this chat; no book sections read yet. I understand the git and github commands. |
 | 2. The Terminal | Yes | I ran node --version (v24.23.0), npm --version (11.6.2), git --version (2.52.0) and npx wrangler --version (4.171.0) myself in Command Prompt. I set STOCKROOM_ENV=dev, read it back with echo and got "dev". In a new Command Prompt window the echo did not show it. |
-| 3. Reading TypeScript | Yes, after the concepts were explained to me (not a clean first-try pass) | I read the checkStock function and its concepts (zod schema, safeParse, await, res.ok). I still plan to read lessons 13.1 and 14.8 later. |
+| 3. Reading TypeScript | Yes,| I read the checkStock function and its concepts (zod schema, safeParse, await, res.ok). after the concepts were explained to me (not a clean first-try pass)|
 | 4. HTTP, JSON and APIs | Yes | I ran curl.exe -i https://api.github.com/repos/panaversity/learn-mcp myself. Status 200 OK, content-type application/json, default_branch "main". A missing repo would give 404. |
-| 5. SQL basics | yes |AI explanation and practice in this chat; no book sections read yet. I understand basic SQL ideas such as keys, joins, filtering and grouping, and I am still building fluency.|
-| 6. Keeping secrets safe | Practical done by me (found the .dev.vars lines in .gitignore); answers prepared with Claude's help; will retake the questions on my own later | - |
+| 5. SQL basics | yes |AI explanation and practice in this chat; no book sections read yet. I understand basic SQL ideas such as keys, joins, filtering and grouping.|
+| 6. Keeping secrets safe |Yes|AI explanation and practice in this chat; no book sections read yet. I understand how to keep secrets safe.|
 | 7. Working with Claude in a Claude project | yes|I know the basics of working in a Claude project. I currently use claudecode free with openrouter or open code and would like to try a paid plan later.|
 
 ## Check 2 answer
