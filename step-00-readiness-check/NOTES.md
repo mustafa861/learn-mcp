@@ -69,6 +69,6 @@ After studying these sections, I will retake the tests for Checks 3 and 5, then 
 
 ## Reflection
 
-- What I learned: I set up my fork, clone, Node 24 and permission rules in Claude Code, and did checks 2, 4 and the Check 6 practical myself.
-- What was hard: I have not learned TypeScript or SQL yet, and I had to understand what Claude is told to do versus what it can technically do.
-- What I will learn next: TypeScript and SQL basics (lessons 13.1, 14.8, 19.3), then retake checks 3 and 5 on my own.
+- What I learned: I set up my fork, clone, Node 24 and permission rules in Claude Code, and did checks 1,2,3,4,5 and the Check 6 practical myself.
+- What was hard: the step 3 is hard because i learned python but after ai explanation i know what should code is do.
+- What I will learn next:   I learn how to make mcp server
