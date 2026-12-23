@@ -1,4 +1,5 @@
 import type { QueryResultRow } from "pg";
+import { z } from "zod";
 import { withDatabase, type DbClient } from "./db.js";
 import type { Identity } from "./identity.js";
 import {
@@ -47,6 +48,74 @@ type CompareAuditRow = QueryResultRow & {
 type CityConflictRow = QueryResultRow & {
   customer_email: string;
   cities: string;
+};
+
+type OrderRow = QueryResultRow & {
+  order_id: string;
+  order_date: string;
+  customer_id: string;
+  customer_name: string;
+  customer_city: string;
+  item_count: number;
+  units: number;
+  revenue: string;
+};
+
+export const listOrdersInput = z.object({
+  fromDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .describe("Inclusive start date in YYYY-MM-DD format.")
+    .optional(),
+  toDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .describe("Inclusive end date in YYYY-MM-DD format.")
+    .optional(),
+  customerId: z
+    .string()
+    .min(1)
+    .max(128)
+    .describe("Only include orders placed by this customer ID.")
+    .optional(),
+  productId: z
+    .string()
+    .min(1)
+    .max(128)
+    .describe("Only include orders that contain this product ID.")
+    .optional(),
+  cursor: z
+    .string()
+    .min(1)
+    .max(1024)
+    .describe("Opaque nextCursor from the previous page; omit for the first page.")
+    .optional(),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .describe("Maximum orders to return, from 1 to 100. Defaults to 20.")
+    .optional(),
+});
+
+export type ListOrdersInput = z.infer<typeof listOrdersInput>;
+
+export const salesSummaryInput = z.object({
+  groupBy: z
+    .enum(["month", "product", "customer"])
+    .describe("Group sales totals by month, product, or customer."),
+});
+
+export type SalesSummaryInput = z.infer<typeof salesSummaryInput>;
+export type SalesSummaryGroup = SalesSummaryInput["groupBy"];
+
+const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+const summaryQuestionByGroup: Record<SalesSummaryGroup, BusinessQuestionName> = {
+  month: "monthly_revenue",
+  product: "top_products",
+  customer: "best_customers",
 };
 
 const constraintLabels: Record<string, string> = {
@@ -123,6 +192,41 @@ async function readOnly<T>(
     return await work();
   } finally {
     await client.query("ROLLBACK").catch(() => {});
+  }
+}
+
+function isValidDateOnly(value: string): boolean {
+  if (!isoDatePattern.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+}
+
+function encodeOrderCursor(orderDate: string, orderId: string): string {
+  return encodeURIComponent(JSON.stringify({ d: orderDate, i: orderId }));
+}
+
+function decodeOrderCursor(value: string): { orderDate: string; orderId: string } | null {
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(value));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    if (
+      typeof record.d !== "string" ||
+      typeof record.i !== "string" ||
+      !isValidDateOnly(record.d) ||
+      record.i.length === 0 ||
+      record.i.length > 128
+    ) {
+      return null;
+    }
+    return { orderDate: record.d, orderId: record.i };
+  } catch {
+    return null;
   }
 }
 
@@ -305,6 +409,202 @@ export async function answerBusinessQuestion(
       `Could not answer the business question: ${safeMessage(error)}`,
       true,
     );
+  }
+}
+
+export async function listOrders(
+  env: Env,
+  identity: Identity,
+  input: ListOrdersInput,
+): Promise<SalesToolResult> {
+  const parsed = listOrdersInput.safeParse(input);
+  if (!parsed.success) {
+    return textResult("Invalid list_orders input. Check the filters and try again.", true);
+  }
+  const options = parsed.data;
+
+  if (options.fromDate && !isValidDateOnly(options.fromDate)) {
+    return textResult("fromDate must be a real date in YYYY-MM-DD format.", true);
+  }
+  if (options.toDate && !isValidDateOnly(options.toDate)) {
+    return textResult("toDate must be a real date in YYYY-MM-DD format.", true);
+  }
+  if (options.fromDate && options.toDate && options.fromDate > options.toDate) {
+    return textResult("fromDate must be on or before toDate.", true);
+  }
+
+  const cursor = options.cursor ? decodeOrderCursor(options.cursor) : null;
+  if (options.cursor && !cursor) {
+    return textResult(
+      "Invalid pagination cursor. Retry without a cursor to start from the first page.",
+      true,
+    );
+  }
+
+  const limit = options.limit ?? 20;
+  const params: Array<string | number> = [identity.orgId];
+  const conditions = ["o.org_id = $1"];
+
+  if (options.fromDate) {
+    params.push(options.fromDate);
+    conditions.push(`o.order_date >= $${params.length}::date`);
+  }
+  if (options.toDate) {
+    params.push(options.toDate);
+    conditions.push(`o.order_date <= $${params.length}::date`);
+  }
+  if (options.customerId) {
+    params.push(options.customerId);
+    conditions.push(`o.customer_id = $${params.length}`);
+  }
+  if (options.productId) {
+    params.push(options.productId);
+    conditions.push(`EXISTS (
+      SELECT 1
+      FROM order_items AS filtered_items
+      WHERE filtered_items.org_id = o.org_id
+        AND filtered_items.order_id = o.order_id
+        AND filtered_items.product_id = $${params.length}
+    )`);
+  }
+  if (cursor) {
+    params.push(cursor.orderDate);
+    const dateParam = params.length;
+    params.push(cursor.orderId);
+    const idParam = params.length;
+    conditions.push(
+      `(o.order_date, o.order_id) < ($${dateParam}::date, $${idParam}::text)`,
+    );
+  }
+
+  params.push(limit + 1);
+  const limitParam = params.length;
+
+  const sql = `
+    SELECT
+      o.order_id,
+      to_char(o.order_date, 'YYYY-MM-DD') AS order_date,
+      o.customer_id,
+      customers.name AS customer_name,
+      customers.city AS customer_city,
+      COUNT(order_items.product_id)::int AS item_count,
+      COALESCE(SUM(order_items.quantity), 0)::int AS units,
+      COALESCE(SUM(order_items.quantity * order_items.unit_price), 0)::numeric(12, 2) AS revenue
+    FROM orders AS o
+    JOIN customers
+      ON customers.org_id = o.org_id
+     AND customers.customer_id = o.customer_id
+    LEFT JOIN order_items
+      ON order_items.org_id = o.org_id
+     AND order_items.order_id = o.order_id
+    WHERE ${conditions.join("\n      AND ")}
+    GROUP BY
+      o.org_id,
+      o.order_id,
+      o.order_date,
+      o.customer_id,
+      customers.name,
+      customers.city
+    ORDER BY o.order_date DESC, o.order_id DESC
+    LIMIT $${limitParam};
+  `;
+
+  try {
+    const rows = await withDatabase(env, (client) =>
+      readOnly(client, async () => {
+        const result = await client.query<OrderRow>(sql, params);
+        return result.rows;
+      }),
+    );
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const lastRow = pageRows[pageRows.length - 1];
+    const nextCursor =
+      hasMore && lastRow
+        ? encodeOrderCursor(lastRow.order_date, lastRow.order_id)
+        : null;
+
+    const preview = pageRows.map((row) => JSON.stringify(row)).join("\n");
+    const summaryParts = [
+      `Returned ${pageRows.length} order${pageRows.length === 1 ? "" : "s"}.`,
+    ];
+    if (hasMore) summaryParts.push("More orders are available.");
+    if (nextCursor) summaryParts.push(`Next cursor: ${nextCursor}`);
+    const text =
+      pageRows.length === 0
+        ? "No orders matched these filters."
+        : `${summaryParts.join(" ")}${preview ? `\n${preview}` : ""}`;
+
+    return {
+      content: [{ type: "text", text }],
+      structuredContent: {
+        filters: {
+          fromDate: options.fromDate ?? null,
+          toDate: options.toDate ?? null,
+          customerId: options.customerId ?? null,
+          productId: options.productId ?? null,
+        },
+        limit,
+        rowCount: pageRows.length,
+        hasMore,
+        nextCursor,
+        rows: pageRows,
+      },
+    };
+  } catch (error) {
+    return textResult(`Could not list orders: ${safeMessage(error)}`, true);
+  }
+}
+
+export async function getSalesSummary(
+  env: Env,
+  identity: Identity,
+  input: SalesSummaryInput,
+): Promise<SalesToolResult> {
+  const parsed = salesSummaryInput.safeParse(input);
+  if (!parsed.success) {
+    return textResult(
+      "Invalid get_sales_summary input. groupBy must be month, product, or customer.",
+      true,
+    );
+  }
+  const groupBy = parsed.data.groupBy;
+  const question = summaryQuestionByGroup[groupBy];
+  const definition = businessQuestions[question];
+  if (!definition) {
+    return textResult(`No summary query is defined for groupBy "${groupBy}".`, true);
+  }
+
+  try {
+    const rows = await withDatabase(env, (client) =>
+      readOnly(client, async () => {
+        const result = await client.query<QueryResultRow>(
+          definition.normalizedSql,
+          [identity.orgId],
+        );
+        return result.rows;
+      }),
+    );
+
+    const preview = rows.map((row) => JSON.stringify(row)).join("\n");
+    const text =
+      rows.length === 0
+        ? `${definition.description} No rows returned for this company.`
+        : `${definition.description} Returned ${rows.length} row${rows.length === 1 ? "" : "s"}.${preview ? `\n${preview}` : ""}`;
+
+    return {
+      content: [{ type: "text", text }],
+      structuredContent: {
+        groupBy,
+        question,
+        description: definition.description,
+        rowCount: rows.length,
+        rows,
+      },
+    };
+  } catch (error) {
+    return textResult(`Could not summarize sales: ${safeMessage(error)}`, true);
   }
 }
 

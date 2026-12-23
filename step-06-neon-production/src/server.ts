@@ -5,6 +5,10 @@ import {
   answerBusinessQuestion,
   compareDesigns,
   describeSchema,
+  getSalesSummary,
+  listOrders,
+  listOrdersInput,
+  salesSummaryInput,
 } from "./sales.js";
 import { businessQuestionNames } from "./sales-questions.js";
 
@@ -49,6 +53,30 @@ export function createMcpServer(env: Env, identity: Identity): McpServer {
       annotations: { readOnlyHint: true },
     },
     async ({ question }) => answerBusinessQuestion(env, identity, question),
+  );
+
+  server.registerTool(
+    "list_orders",
+    {
+      title: "List Orders",
+      description:
+        "List orders for the signed-in user's company, newest first, with optional date range, customer and product filters and cursor pagination. Returns a small page of orders with item counts, units, revenue and an opaque nextCursor. Read-only.",
+      inputSchema: listOrdersInput,
+      annotations: { readOnlyHint: true },
+    },
+    async (input) => listOrders(env, identity, input),
+  );
+
+  server.registerTool(
+    "get_sales_summary",
+    {
+      title: "Get Sales Summary",
+      description:
+        "Summarize sales totals for the signed-in user's company grouped by month, product, or customer. Read-only; returns aggregated rows capped to fit the model's context.",
+      inputSchema: salesSummaryInput,
+      annotations: { readOnlyHint: true },
+    },
+    async (input) => getSalesSummary(env, identity, input),
   );
 
   server.registerTool(

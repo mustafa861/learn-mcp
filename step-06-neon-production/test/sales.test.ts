@@ -7,6 +7,10 @@ import {
   answerBusinessQuestion,
   compareDesigns,
   describeSchema,
+  getSalesSummary,
+  listOrders,
+  listOrdersInput,
+  salesSummaryInput,
   type SalesToolResult,
 } from "../src/sales.js";
 import { businessQuestionNames } from "../src/sales-questions.js";
@@ -27,8 +31,9 @@ const tenantA = `${prefix}_tenant_a`;
 const tenantB = `${prefix}_tenant_b`;
 const constraintOrg = `${prefix}_constraints`;
 const priceOrg = `${prefix}_price`;
+const ordersOrg = `${prefix}_orders`;
 const emptyOrg = `${prefix}_empty`;
-const trackedOrgIds = [demoOrg, tenantA, tenantB, constraintOrg, priceOrg, emptyOrg];
+const trackedOrgIds = [demoOrg, tenantA, tenantB, constraintOrg, priceOrg, ordersOrg, emptyOrg];
 
 type SchemaStructured = {
   tableCount: number;
@@ -62,6 +67,29 @@ type CompareStructured = {
   };
   cityConflicts: Array<{ customer_email: string; cities: string }>;
   anomalies: string[];
+};
+
+type ListOrdersStructured = {
+  limit: number;
+  rowCount: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  rows: Array<{
+    order_id: string;
+    order_date: string;
+    customer_id: string;
+    customer_name: string;
+    customer_city: string;
+    item_count: number;
+    units: number;
+    revenue: string;
+  }>;
+};
+
+type SalesSummaryStructured = {
+  groupBy: string;
+  rowCount: number;
+  rows: Array<Record<string, unknown>>;
 };
 
 type SchemaCountsRow = QueryResultRow & {
@@ -189,6 +217,57 @@ async function seedSmallTenant(
   });
 }
 
+async function seedOrdersTenant(orgId: string): Promise<void> {
+  await withTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO categories (org_id, category_id, name)
+       VALUES
+         ($1, 'CAT-A', 'Category A'),
+         ($1, 'CAT-B', 'Category B')`,
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO products (org_id, product_id, name, category_id, list_price)
+       VALUES
+         ($1, 'P1', 'Widget', 'CAT-A', 10.00),
+         ($1, 'P2', 'Gadget', 'CAT-B', 5.00),
+         ($1, 'P3', 'Gizmo', 'CAT-A', 7.00)`,
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO customers (org_id, customer_id, name, email, city)
+       VALUES
+         ($1, 'C1', 'Alice', 'alice@example.com', 'Lahore'),
+         ($1, 'C2', 'Bob', 'bob@example.com', 'Karachi'),
+         ($1, 'C3', 'Carol', 'carol@example.com', 'Multan')`,
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO orders (org_id, order_id, customer_id, order_date)
+       VALUES
+         ($1, 'O-1', 'C1', DATE '2025-01-10'),
+         ($1, 'O-2', 'C2', DATE '2025-01-20'),
+         ($1, 'O-3', 'C1', DATE '2025-02-05'),
+         ($1, 'O-4', 'C3', DATE '2025-02-05'),
+         ($1, 'O-5', 'C1', DATE '2025-03-15'),
+         ($1, 'O-6', 'C2', DATE '2025-04-01')`,
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
+       VALUES
+         ($1, 'O-1', 'P1', 2, 10.00),
+         ($1, 'O-1', 'P2', 1, 5.00),
+         ($1, 'O-2', 'P1', 1, 10.00),
+         ($1, 'O-3', 'P3', 3, 7.00),
+         ($1, 'O-4', 'P2', 2, 5.00),
+         ($1, 'O-5', 'P1', 4, 10.00),
+         ($1, 'O-6', 'P2', 1, 5.00)`,
+      [orgId],
+    );
+  });
+}
+
 async function readPricePair(): Promise<{ list_price: string; unit_price: string }> {
   return withDatabase(testEnv, async (client) => {
     const result = await client.query<{ list_price: string; unit_price: string }>(
@@ -224,6 +303,7 @@ beforeAll(async () => {
   });
   await seedSmallTenant(constraintOrg, "2025-03-01", 1, "10.00");
   await seedSmallTenant(priceOrg, "2025-04-01", 2, "12.34", "99.99");
+  await seedOrdersTenant(ordersOrg);
 });
 
 afterAll(async () => {
@@ -512,5 +592,223 @@ describe("sales tools", () => {
     expect(result.content[0]?.text).toBe(
       "Could not describe the schema: Database connection is not configured.",
     );
+  });
+});
+
+describe("order listing and sales summaries", () => {
+  it("lists orders newest first with a stable tie-breaker and scopes by company", async () => {
+    const result = await listOrders(testEnv, identityFor(ordersOrg), {});
+    const data = structuredContent<ListOrdersStructured>(result);
+    expect(data.rowCount).toBe(6);
+    expect(data.hasMore).toBe(false);
+    expect(data.nextCursor).toBeNull();
+    expect(data.rows.map((row) => row.order_id)).toEqual([
+      "O-6",
+      "O-5",
+      "O-4",
+      "O-3",
+      "O-2",
+      "O-1",
+    ]);
+    expect(data.rows[0]).toMatchObject({
+      order_id: "O-6",
+      order_date: "2025-04-01",
+      customer_id: "C2",
+      customer_name: "Bob",
+      customer_city: "Karachi",
+      item_count: 1,
+      units: 1,
+    });
+    expect(Number(data.rows[0]?.revenue)).toBe(5);
+    expect(data.rows[2]).toMatchObject({ order_id: "O-4", order_date: "2025-02-05" });
+    expect(data.rows[3]).toMatchObject({ order_id: "O-3", order_date: "2025-02-05" });
+
+    const resultA = await listOrders(testEnv, identityFor(tenantA), {});
+    const dataA = structuredContent<ListOrdersStructured>(resultA);
+    expect(dataA.rows.map((row) => row.order_id)).toEqual(["ORD-TEST"]);
+    expect(Number(dataA.rows[0]?.revenue)).toBe(20);
+
+    const resultB = await listOrders(testEnv, identityFor(tenantB), {});
+    const dataB = structuredContent<ListOrdersStructured>(resultB);
+    expect(dataB.rows.map((row) => row.order_id)).toEqual(["ORD-TEST"]);
+    expect(Number(dataB.rows[0]?.revenue)).toBe(495);
+  });
+
+  it("pages with an opaque cursor and keeps the same order across pages", async () => {
+    const first = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), { limit: 2 }),
+    );
+    expect(first.rows.map((row) => row.order_id)).toEqual(["O-6", "O-5"]);
+    expect(first.hasMore).toBe(true);
+    expect(typeof first.nextCursor).toBe("string");
+
+    const second = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), {
+        limit: 2,
+        cursor: first.nextCursor ?? undefined,
+      }),
+    );
+    expect(second.rows.map((row) => row.order_id)).toEqual(["O-4", "O-3"]);
+    expect(second.hasMore).toBe(true);
+    expect(typeof second.nextCursor).toBe("string");
+
+    const third = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), {
+        limit: 2,
+        cursor: second.nextCursor ?? undefined,
+      }),
+    );
+    expect(third.rows.map((row) => row.order_id)).toEqual(["O-2", "O-1"]);
+    expect(third.hasMore).toBe(false);
+    expect(third.nextCursor).toBeNull();
+
+    const seen = [...first.rows, ...second.rows, ...third.rows].map(
+      (row) => row.order_id,
+    );
+    expect(seen).toHaveLength(6);
+    expect(new Set(seen).size).toBe(seen.length);
+  });
+
+  it("filters orders by date range, customer, and product", async () => {
+    const byDate = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), {
+        fromDate: "2025-02-01",
+        toDate: "2025-02-28",
+      }),
+    );
+    expect(byDate.rows.map((row) => row.order_id)).toEqual(["O-4", "O-3"]);
+
+    const byCustomer = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), { customerId: "C1" }),
+    );
+    expect(byCustomer.rows.map((row) => row.order_id)).toEqual(["O-5", "O-3", "O-1"]);
+
+    const byProduct = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), { productId: "P1" }),
+    );
+    expect(byProduct.rows.map((row) => row.order_id)).toEqual(["O-5", "O-2", "O-1"]);
+
+    const combined = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), {
+        customerId: "C1",
+        productId: "P1",
+      }),
+    );
+    expect(combined.rows.map((row) => row.order_id)).toEqual(["O-5", "O-1"]);
+
+    const paged = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), {
+        productId: "P1",
+        limit: 2,
+      }),
+    );
+    expect(paged.rows.map((row) => row.order_id)).toEqual(["O-5", "O-2"]);
+    const nextPage = structuredContent<ListOrdersStructured>(
+      await listOrders(testEnv, identityFor(ordersOrg), {
+        productId: "P1",
+        limit: 2,
+        cursor: paged.nextCursor ?? undefined,
+      }),
+    );
+    expect(nextPage.rows.map((row) => row.order_id)).toEqual(["O-1"]);
+    expect(nextPage.hasMore).toBe(false);
+  });
+
+  it("validates list_orders and summary inputs and returns recoverable errors", async () => {
+    const badCursor = await listOrders(testEnv, identityFor(ordersOrg), {
+      cursor: "not-a-cursor",
+    });
+    expect(badCursor.isError).toBe(true);
+    expect(badCursor.content[0]?.text).toContain("Invalid pagination cursor");
+
+    const badRange = await listOrders(testEnv, identityFor(ordersOrg), {
+      fromDate: "2025-02-01",
+      toDate: "2025-01-01",
+    });
+    expect(badRange.isError).toBe(true);
+    expect(badRange.content[0]?.text).toContain("fromDate must be on or before toDate");
+
+    const badDate = await listOrders(testEnv, identityFor(ordersOrg), {
+      fromDate: "2025-02-30",
+    });
+    expect(badDate.isError).toBe(true);
+
+    expect(listOrdersInput.safeParse({ limit: 101 }).success).toBe(false);
+    expect(listOrdersInput.safeParse({ fromDate: "02/01/2025" }).success).toBe(false);
+    expect(listOrdersInput.safeParse({ limit: 5, customerId: "C1" }).success).toBe(true);
+    expect(salesSummaryInput.safeParse({ groupBy: "year" }).success).toBe(false);
+    expect(salesSummaryInput.safeParse({ groupBy: "month" }).success).toBe(true);
+  });
+
+  it("summarizes totals by month, product, and customer", async () => {
+    const byMonth = structuredContent<SalesSummaryStructured>(
+      await getSalesSummary(testEnv, identityFor(ordersOrg), { groupBy: "month" }),
+    );
+    expect(byMonth.groupBy).toBe("month");
+    expect(byMonth.rowCount).toBe(4);
+    expect(byMonth.rows.map((row) => row.month)).toEqual([
+      "2025-01",
+      "2025-02",
+      "2025-03",
+      "2025-04",
+    ]);
+    expect(byMonth.rows[0]).toMatchObject({ month: "2025-01", orders: 2 });
+    expect(Number(byMonth.rows[0]?.revenue)).toBe(35);
+    expect(Number(byMonth.rows[1]?.revenue)).toBe(31);
+    expect(Number(byMonth.rows[2]?.revenue)).toBe(40);
+    expect(Number(byMonth.rows[3]?.revenue)).toBe(5);
+
+    const byProduct = structuredContent<SalesSummaryStructured>(
+      await getSalesSummary(testEnv, identityFor(ordersOrg), { groupBy: "product" }),
+    );
+    expect(byProduct.groupBy).toBe("product");
+    expect(byProduct.rowCount).toBe(3);
+    expect(byProduct.rows.map((row) => row.product)).toEqual([
+      "Widget",
+      "Gizmo",
+      "Gadget",
+    ]);
+    expect(byProduct.rows[0]).toMatchObject({
+      product: "Widget",
+      category: "Category A",
+      units: 7,
+    });
+    expect(Number(byProduct.rows[0]?.revenue)).toBe(70);
+    expect(Number(byProduct.rows[1]?.revenue)).toBe(21);
+    expect(Number(byProduct.rows[2]?.revenue)).toBe(20);
+
+    const byCustomer = structuredContent<SalesSummaryStructured>(
+      await getSalesSummary(testEnv, identityFor(ordersOrg), { groupBy: "customer" }),
+    );
+    expect(byCustomer.groupBy).toBe("customer");
+    expect(byCustomer.rowCount).toBe(3);
+    expect(byCustomer.rows.map((row) => row.customer)).toEqual([
+      "Alice",
+      "Bob",
+      "Carol",
+    ]);
+    expect(byCustomer.rows[0]).toMatchObject({
+      customer: "Alice",
+      city: "Lahore",
+      orders: 3,
+    });
+    expect(Number(byCustomer.rows[0]?.revenue)).toBe(86);
+    expect(Number(byCustomer.rows[1]?.revenue)).toBe(15);
+    expect(Number(byCustomer.rows[2]?.revenue)).toBe(10);
+  });
+
+  it("scopes summaries to the caller's company and handles empty companies", async () => {
+    const tenantASummary = structuredContent<SalesSummaryStructured>(
+      await getSalesSummary(testEnv, identityFor(tenantA), { groupBy: "month" }),
+    );
+    expect(tenantASummary.rows).toHaveLength(1);
+    expect(tenantASummary.rows[0]).toMatchObject({ month: "2025-01", orders: 1 });
+    expect(Number(tenantASummary.rows[0]?.revenue)).toBe(20);
+
+    const empty = structuredContent<SalesSummaryStructured>(
+      await getSalesSummary(testEnv, identityFor(emptyOrg), { groupBy: "customer" }),
+    );
+    expect(empty.rowCount).toBe(0);
+    expect(empty.rows).toEqual([]);
   });
 });
