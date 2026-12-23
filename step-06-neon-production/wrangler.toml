@@ -16,3 +16,7 @@ migrations_dir = "migrations"
 
 [alias]
 "zod/v4" = "./node_modules/zod/index.js"
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "001ade05b0894e878a7c92497f2a8a62"

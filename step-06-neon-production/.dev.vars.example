@@ -4,3 +4,4 @@ BETTER_AUTH_URL=http://localhost:8787
 DATABASE_URL=replace-with-your-neon-pooled-connection-string
 DATABASE_URL_DIRECT=replace-with-your-neon-direct-connection-string
 TEST_DATABASE_URL=replace-with-your-test-database-connection-string
+TEST_CONNECTOR_DATABASE_URL=replace-with-your-test-connector-role-connection-string
