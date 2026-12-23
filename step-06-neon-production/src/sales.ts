@@ -110,6 +110,64 @@ export const salesSummaryInput = z.object({
 export type SalesSummaryInput = z.infer<typeof salesSummaryInput>;
 export type SalesSummaryGroup = SalesSummaryInput["groupBy"];
 
+export const createOrderInput = z.object({
+  orderId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .describe("Unique order ID within the company, for example ORD-2025-101."),
+  customerId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .describe("ID of an existing customer in the signed-in user's company."),
+  orderDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .describe("Order date in YYYY-MM-DD format."),
+  items: z
+    .array(
+      z.object({
+        productId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(128)
+          .describe("ID of an existing product in the signed-in user's company."),
+        quantity: z
+          .number()
+          .int()
+          .min(1)
+          .max(1_000_000)
+          .describe("Quantity to order, a positive whole number."),
+      }),
+    )
+    .min(1)
+    .max(100)
+    .describe("One or more order lines. Each product may appear once."),
+});
+
+export type CreateOrderInput = z.infer<typeof createOrderInput>;
+
+type CustomerNameRow = QueryResultRow & {
+  customer_id: string;
+  name: string;
+};
+
+type ProductPriceRow = QueryResultRow & {
+  product_id: string;
+  name: string;
+  list_price: string;
+};
+
+type OrderItemRow = QueryResultRow & {
+  product_id: string;
+  quantity: number;
+  unit_price: string;
+};
+
 const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 const summaryQuestionByGroup: Record<SalesSummaryGroup, BusinessQuestionName> = {
@@ -192,6 +250,23 @@ async function readOnly<T>(
     return await work();
   } finally {
     await client.query("ROLLBACK").catch(() => {});
+  }
+}
+
+class CreateOrderError extends Error {}
+
+async function transaction<T>(
+  client: DbClient,
+  work: () => Promise<T>,
+): Promise<T> {
+  await client.query("BEGIN");
+  try {
+    const result = await work();
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
   }
 }
 
@@ -605,6 +680,173 @@ export async function getSalesSummary(
     };
   } catch (error) {
     return textResult(`Could not summarize sales: ${safeMessage(error)}`, true);
+  }
+}
+
+export async function createOrder(
+  env: Env,
+  identity: Identity,
+  input: CreateOrderInput,
+): Promise<SalesToolResult> {
+  const parsed = createOrderInput.safeParse(input);
+  if (!parsed.success) {
+    return textResult(
+      "Invalid create_order input. Provide an orderId, customerId, valid orderDate, and at least one item with a positive whole-number quantity.",
+      true,
+    );
+  }
+  const options = parsed.data;
+
+  if (!isValidDateOnly(options.orderDate)) {
+    return textResult("orderDate must be a real date in YYYY-MM-DD format.", true);
+  }
+
+  const productIds = options.items.map((item) => item.productId);
+  if (new Set(productIds).size !== productIds.length) {
+    return textResult(
+      "Each product can appear only once in an order. Combine duplicate product lines into one quantity.",
+      true,
+    );
+  }
+
+  try {
+    const created = await withDatabase(env, (client) =>
+      transaction(client, async () => {
+        const customer = await client.query<CustomerNameRow>(
+          `SELECT customer_id, name
+           FROM customers
+           WHERE org_id = $1 AND customer_id = $2`,
+          [identity.orgId, options.customerId],
+        );
+        const customerRow = customer.rows[0];
+        if (!customerRow) {
+          throw new CreateOrderError(
+            `Customer "${options.customerId}" was not found for this company.`,
+          );
+        }
+
+        const existing = await client.query(
+          `SELECT 1
+           FROM orders
+           WHERE org_id = $1 AND order_id = $2`,
+          [identity.orgId, options.orderId],
+        );
+        if (existing.rows.length > 0) {
+          throw new CreateOrderError(
+            `Order "${options.orderId}" already exists for this company.`,
+          );
+        }
+
+        await client.query(
+          `INSERT INTO orders (org_id, order_id, customer_id, order_date)
+           VALUES ($1, $2, $3, $4::date)`,
+          [identity.orgId, options.orderId, options.customerId, options.orderDate],
+        );
+
+        const products = await client.query<ProductPriceRow>(
+          `SELECT product_id, name, list_price
+           FROM products
+           WHERE org_id = $1 AND product_id = ANY($2::text[])`,
+          [identity.orgId, productIds],
+        );
+        const priceById = new Map(
+          products.rows.map((row) => [row.product_id, row]),
+        );
+        const missing = productIds.filter((productId) => !priceById.has(productId));
+        if (missing.length > 0) {
+          throw new CreateOrderError(
+            `Product${missing.length === 1 ? "" : "s"} not found for this company: ${missing.join(", ")}.`,
+          );
+        }
+
+        const items: Array<{
+          product_id: string;
+          product_name: string;
+          quantity: number;
+          unit_price: string;
+          line_total: string;
+        }> = [];
+        for (const item of options.items) {
+          const product = priceById.get(item.productId);
+          if (!product) {
+            throw new CreateOrderError(
+              `Product "${item.productId}" was not found for this company.`,
+            );
+          }
+          const inserted = await client.query<OrderItemRow>(
+            `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
+             SELECT $1, $2, $3, $4, products.list_price
+             FROM products
+             WHERE products.org_id = $1 AND products.product_id = $3
+             RETURNING product_id, quantity, unit_price`,
+            [identity.orgId, options.orderId, item.productId, item.quantity],
+          );
+          const row = inserted.rows[0];
+          if (!row) {
+            throw new CreateOrderError(
+              `Product "${item.productId}" was not found for this company.`,
+            );
+          }
+          const lineTotal = (
+            Number(row.unit_price) * row.quantity
+          ).toFixed(2);
+          items.push({
+            product_id: row.product_id,
+            product_name: product.name,
+            quantity: row.quantity,
+            unit_price: row.unit_price,
+            line_total: lineTotal,
+          });
+        }
+
+        const total = items
+          .reduce((sum, item) => sum + Number(item.line_total), 0)
+          .toFixed(2);
+        const units = items.reduce((sum, item) => sum + item.quantity, 0);
+
+        return {
+          order_id: options.orderId,
+          order_date: options.orderDate,
+          customer_id: customerRow.customer_id,
+          customer_name: customerRow.name,
+          items,
+          item_count: items.length,
+          units,
+          total,
+        };
+      }),
+    );
+
+    const itemPreview = created.items
+      .map(
+        (item) =>
+          `${item.quantity} x ${item.product_name} (${item.product_id}) @ ${item.unit_price} = ${item.line_total}`,
+      )
+      .join("; ");
+    const text = [
+      `Created order ${created.order_id} for ${created.customer_name} on ${created.order_date} with ${created.item_count} item${created.item_count === 1 ? "" : "s"} and ${created.units} unit${created.units === 1 ? "" : "s"}, total ${created.total}.`,
+      ...(itemPreview ? [itemPreview] : []),
+    ].join("\n");
+
+    return {
+      content: [{ type: "text", text }],
+      structuredContent: { order: created },
+    };
+  } catch (error) {
+    if (error instanceof CreateOrderError) {
+      return textResult(`Could not create order: ${error.message}`, true);
+    }
+    const code =
+      error && typeof error === "object" && "code" in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+    if (code === "23505") {
+      return textResult(
+        `Could not create order: order "${options.orderId}" already exists for this company.`,
+        true,
+      );
+    }
+    return textResult(`Could not create order: ${safeMessage(error)}`, true);
   }
 }
 

@@ -6,11 +6,14 @@ import type { Identity } from "../src/identity.js";
 import {
   answerBusinessQuestion,
   compareDesigns,
+  createOrder,
+  createOrderInput,
   describeSchema,
   getSalesSummary,
   listOrders,
   listOrdersInput,
   salesSummaryInput,
+  type CreateOrderInput,
   type SalesToolResult,
 } from "../src/sales.js";
 import { businessQuestionNames } from "../src/sales-questions.js";
@@ -32,8 +35,20 @@ const tenantB = `${prefix}_tenant_b`;
 const constraintOrg = `${prefix}_constraints`;
 const priceOrg = `${prefix}_price`;
 const ordersOrg = `${prefix}_orders`;
+const writeOrg = `${prefix}_write`;
+const foreignOrg = `${prefix}_foreign`;
 const emptyOrg = `${prefix}_empty`;
-const trackedOrgIds = [demoOrg, tenantA, tenantB, constraintOrg, priceOrg, ordersOrg, emptyOrg];
+const trackedOrgIds = [
+  demoOrg,
+  tenantA,
+  tenantB,
+  constraintOrg,
+  priceOrg,
+  ordersOrg,
+  writeOrg,
+  foreignOrg,
+  emptyOrg,
+];
 
 type SchemaStructured = {
   tableCount: number;
@@ -90,6 +105,25 @@ type SalesSummaryStructured = {
   groupBy: string;
   rowCount: number;
   rows: Array<Record<string, unknown>>;
+};
+
+type CreateOrderStructured = {
+  order: {
+    order_id: string;
+    order_date: string;
+    customer_id: string;
+    customer_name: string;
+    items: Array<{
+      product_id: string;
+      product_name: string;
+      quantity: number;
+      unit_price: string;
+      line_total: string;
+    }>;
+    item_count: number;
+    units: number;
+    total: string;
+  };
 };
 
 type SchemaCountsRow = QueryResultRow & {
@@ -268,6 +302,49 @@ async function seedOrdersTenant(orgId: string): Promise<void> {
   });
 }
 
+async function seedForeignTenant(orgId: string): Promise<void> {
+  await withTransaction(async (client) => {
+    await client.query(
+      "INSERT INTO categories (org_id, category_id, name) VALUES ($1, 'CAT-FOREIGN', 'Foreign Category')",
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO products (org_id, product_id, name, category_id, list_price)
+       VALUES ($1, 'PROD-FOREIGN', 'Foreign Product', 'CAT-FOREIGN', 99.00)`,
+      [orgId],
+    );
+    await client.query(
+      `INSERT INTO customers (org_id, customer_id, name, email, city)
+       VALUES ($1, 'CUST-FOREIGN', 'Foreign Customer', 'foreign@example.com', 'Islamabad')`,
+      [orgId],
+    );
+  });
+}
+
+async function readOrderState(
+  orgId: string,
+  orderId: string,
+): Promise<{ orders: number; items: number }> {
+  return withDatabase(testEnv, async (client) => {
+    const orders = await client.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+       FROM orders
+       WHERE org_id = $1 AND order_id = $2`,
+      [orgId, orderId],
+    );
+    const items = await client.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+       FROM order_items
+       WHERE org_id = $1 AND order_id = $2`,
+      [orgId, orderId],
+    );
+    return {
+      orders: orders.rows[0]?.count ?? 0,
+      items: items.rows[0]?.count ?? 0,
+    };
+  });
+}
+
 async function readPricePair(): Promise<{ list_price: string; unit_price: string }> {
   return withDatabase(testEnv, async (client) => {
     const result = await client.query<{ list_price: string; unit_price: string }>(
@@ -304,6 +381,8 @@ beforeAll(async () => {
   await seedSmallTenant(constraintOrg, "2025-03-01", 1, "10.00");
   await seedSmallTenant(priceOrg, "2025-04-01", 2, "12.34", "99.99");
   await seedOrdersTenant(ordersOrg);
+  await seedSmallTenant(writeOrg, "2025-05-01", 1, "10.00", "42.50");
+  await seedForeignTenant(foreignOrg);
 });
 
 afterAll(async () => {
@@ -810,5 +889,192 @@ describe("order listing and sales summaries", () => {
     );
     expect(empty.rowCount).toBe(0);
     expect(empty.rows).toEqual([]);
+  });
+});
+
+describe("create_order", () => {
+  it("creates an order and its items in one transaction with database prices", async () => {
+    const result = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-NEW",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-01",
+      items: [{ productId: "PROD-TEST", quantity: 2 }],
+    });
+    const data = structuredContent<CreateOrderStructured>(result);
+    expect(data.order).toMatchObject({
+      order_id: "ORD-NEW",
+      order_date: "2025-06-01",
+      customer_id: "CUST-TEST",
+      customer_name: "Test Customer",
+      item_count: 1,
+      units: 2,
+      total: "85.00",
+    });
+    expect(data.order.items).toEqual([
+      {
+        product_id: "PROD-TEST",
+        product_name: "Test Product",
+        quantity: 2,
+        unit_price: "42.50",
+        line_total: "85.00",
+      },
+    ]);
+    expect(result.content[0]?.text).toContain("Created order ORD-NEW");
+
+    const stored = await withDatabase(testEnv, async (client) => {
+      const query = await client.query<{ unit_price: string; quantity: number }>(
+        `SELECT unit_price::text AS unit_price, quantity
+         FROM order_items
+         WHERE org_id = $1 AND order_id = $2`,
+        [writeOrg, "ORD-NEW"],
+      );
+      return query.rows;
+    });
+    expect(stored).toEqual([{ unit_price: "42.50", quantity: 2 }]);
+  });
+
+  it("rolls back the order header when an item cannot be inserted", async () => {
+    const result = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-ROLLBACK",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-02",
+      items: [
+        { productId: "PROD-TEST", quantity: 1 },
+        { productId: "PROD-MISSING", quantity: 1 },
+      ],
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain("not found for this company");
+    expect(await readOrderState(writeOrg, "ORD-ROLLBACK")).toEqual({
+      orders: 0,
+      items: 0,
+    });
+  });
+
+  it("validates input and returns recoverable errors", async () => {
+    const emptyItems = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-BAD-1",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-03",
+      items: [],
+    });
+    expect(emptyItems.isError).toBe(true);
+    expect(emptyItems.content[0]?.text).toContain("Invalid create_order input");
+
+    const badQuantity = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-BAD-2",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-03",
+      items: [{ productId: "PROD-TEST", quantity: 0 }],
+    });
+    expect(badQuantity.isError).toBe(true);
+    expect(badQuantity.content[0]?.text).toContain("Invalid create_order input");
+
+    const badDate = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-BAD-3",
+      customerId: "CUST-TEST",
+      orderDate: "2025-02-30",
+      items: [{ productId: "PROD-TEST", quantity: 1 }],
+    });
+    expect(badDate.isError).toBe(true);
+    expect(badDate.content[0]?.text).toContain("orderDate must be a real date");
+
+    const duplicateProducts = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-BAD-4",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-03",
+      items: [
+        { productId: "PROD-TEST", quantity: 1 },
+        { productId: "PROD-TEST", quantity: 2 },
+      ],
+    });
+    expect(duplicateProducts.isError).toBe(true);
+    expect(duplicateProducts.content[0]?.text).toContain(
+      "Each product can appear only once",
+    );
+
+    const duplicateOrder = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-TEST",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-03",
+      items: [{ productId: "PROD-TEST", quantity: 1 }],
+    });
+    expect(duplicateOrder.isError).toBe(true);
+    expect(duplicateOrder.content[0]?.text).toContain("already exists");
+
+    for (const orderId of ["ORD-BAD-1", "ORD-BAD-2", "ORD-BAD-3", "ORD-BAD-4"]) {
+      expect(await readOrderState(writeOrg, orderId)).toEqual({ orders: 0, items: 0 });
+    }
+
+    expect(
+      createOrderInput.safeParse({
+        orderId: "ORD-OK",
+        customerId: "CUST-TEST",
+        orderDate: "2025-06-03",
+        items: [{ productId: "PROD-TEST", quantity: 1 }],
+      }).success,
+    ).toBe(true);
+    expect(createOrderInput.safeParse({ orderId: "", customerId: "CUST-TEST", orderDate: "2025-06-03", items: [{ productId: "PROD-TEST", quantity: 1 }] }).success).toBe(false);
+    expect(createOrderInput.safeParse({ orderId: "ORD-X", customerId: "CUST-TEST", orderDate: "2025-06-03", items: [{ productId: "PROD-TEST", quantity: 1.5 }] }).success).toBe(false);
+    expect(createOrderInput.safeParse({ orderId: "ORD-X", customerId: "CUST-TEST", orderDate: "06/03/2025", items: [{ productId: "PROD-TEST", quantity: 1 }] }).success).toBe(false);
+  });
+
+  it("rejects customers and products from another company and uses the caller's company", async () => {
+    const foreignCustomer = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-FOREIGN-CUST",
+      customerId: "CUST-FOREIGN",
+      orderDate: "2025-06-04",
+      items: [{ productId: "PROD-TEST", quantity: 1 }],
+    });
+    expect(foreignCustomer.isError).toBe(true);
+    expect(foreignCustomer.content[0]?.text).toContain(
+      'Customer "CUST-FOREIGN" was not found for this company',
+    );
+    expect(await readOrderState(writeOrg, "ORD-FOREIGN-CUST")).toEqual({
+      orders: 0,
+      items: 0,
+    });
+
+    const foreignProduct = await createOrder(testEnv, identityFor(writeOrg), {
+      orderId: "ORD-FOREIGN-PROD",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-04",
+      items: [
+        { productId: "PROD-TEST", quantity: 1 },
+        { productId: "PROD-FOREIGN", quantity: 1 },
+      ],
+    });
+    expect(foreignProduct.isError).toBe(true);
+    expect(foreignProduct.content[0]?.text).toContain(
+      "Product not found for this company: PROD-FOREIGN",
+    );
+    expect(await readOrderState(writeOrg, "ORD-FOREIGN-PROD")).toEqual({
+      orders: 0,
+      items: 0,
+    });
+
+    const scopedInput: CreateOrderInput & { orgId: string } = {
+      orderId: "ORD-SCOPED",
+      customerId: "CUST-TEST",
+      orderDate: "2025-06-05",
+      items: [{ productId: "PROD-TEST", quantity: 1 }],
+      orgId: foreignOrg,
+    };
+    const scopedResult = await createOrder(
+      testEnv,
+      identityFor(writeOrg),
+      scopedInput,
+    );
+    const scopedData = structuredContent<CreateOrderStructured>(scopedResult);
+    expect(scopedData.order.order_id).toBe("ORD-SCOPED");
+    expect(scopedData.order.customer_id).toBe("CUST-TEST");
+    expect(await readOrderState(writeOrg, "ORD-SCOPED")).toEqual({
+      orders: 1,
+      items: 1,
+    });
+    expect(await readOrderState(foreignOrg, "ORD-SCOPED")).toEqual({
+      orders: 0,
+      items: 0,
+    });
   });
 });

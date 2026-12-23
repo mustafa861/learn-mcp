@@ -4,6 +4,8 @@ import type { Identity } from "./identity.js";
 import {
   answerBusinessQuestion,
   compareDesigns,
+  createOrder,
+  createOrderInput,
   describeSchema,
   getSalesSummary,
   listOrders,
@@ -77,6 +79,23 @@ export function createMcpServer(env: Env, identity: Identity): McpServer {
       annotations: { readOnlyHint: true },
     },
     async (input) => getSalesSummary(env, identity, input),
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create Order",
+      description:
+        "Create a new order and its order items in one transaction for the signed-in user's company. Validates the customer and products against the company and copies each product's current database price into unit_price. Writes to the database; not read-only.",
+      inputSchema: createOrderInput,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input) => createOrder(env, identity, input),
   );
 
   server.registerTool(
