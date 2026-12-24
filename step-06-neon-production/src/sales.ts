@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { z } from "zod";
-import { withDatabase, type DbClient } from "./db.js";
+import { forTenant } from "./db.js";
 import type { Identity } from "./identity.js";
 import {
   businessQuestions,
@@ -227,6 +227,30 @@ const cityConflictSql = `
   ORDER BY customer_email;
 `;
 
+export const designComparisonSql = {
+  audit: compareAuditSql,
+  cityConflicts: cityConflictSql,
+} as const;
+
+export const createOrderSql = {
+  findCustomer: `SELECT customer_id, name
+    FROM customers
+    WHERE org_id = $1 AND customer_id = $2`,
+  findExistingOrder: `SELECT 1
+    FROM orders
+    WHERE org_id = $1 AND order_id = $2`,
+  insertOrder: `INSERT INTO orders (org_id, order_id, customer_id, order_date)
+    VALUES ($1, $2, $3, $4::date)`,
+  findProducts: `SELECT product_id, name, list_price
+    FROM products
+    WHERE org_id = $1 AND product_id = ANY($2::text[])`,
+  insertOrderItem: `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
+    SELECT $1, $2, $3, $4, products.list_price
+    FROM products
+    WHERE products.org_id = $1 AND products.product_id = $3
+    RETURNING product_id, quantity, unit_price`,
+} as const;
+
 function textResult(text: string, isError = false): SalesToolResult {
   return {
     content: [{ type: "text", text }],
@@ -234,41 +258,19 @@ function textResult(text: string, isError = false): SalesToolResult {
   };
 }
 
-function safeMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message
-    .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted connection string]")
-    .replace(/password=\S+/gi, "password=[redacted]");
-}
+const safeDatabaseErrorMessages = new Set([
+  "Database connection is not configured.",
+  "Tenant context is required.",
+]);
 
-async function readOnly<T>(
-  client: DbClient,
-  work: () => Promise<T>,
-): Promise<T> {
-  await client.query("BEGIN READ ONLY");
-  try {
-    return await work();
-  } finally {
-    await client.query("ROLLBACK").catch(() => {});
+function safeMessage(error: unknown): string {
+  if (error instanceof Error && safeDatabaseErrorMessages.has(error.message)) {
+    return error.message;
   }
+  return "The database request could not be completed.";
 }
 
 class CreateOrderError extends Error {}
-
-async function transaction<T>(
-  client: DbClient,
-  work: () => Promise<T>,
-): Promise<T> {
-  await client.query("BEGIN");
-  try {
-    const result = await work();
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  }
-}
 
 function isValidDateOnly(value: string): boolean {
   if (!isoDatePattern.test(value)) return false;
@@ -305,13 +307,91 @@ function decodeOrderCursor(value: string): { orderDate: string; orderId: string 
   }
 }
 
+export function buildListOrdersQuery(
+  orgId: string,
+  options: ListOrdersInput,
+  cursor: { orderDate: string; orderId: string } | null = null,
+): { sql: string; params: Array<string | number> } {
+  const limit = options.limit ?? 20;
+  const params: Array<string | number> = [orgId];
+  const conditions = ["o.org_id = $1"];
+
+  if (options.fromDate) {
+    params.push(options.fromDate);
+    conditions.push(`o.order_date >= $${params.length}::date`);
+  }
+  if (options.toDate) {
+    params.push(options.toDate);
+    conditions.push(`o.order_date <= $${params.length}::date`);
+  }
+  if (options.customerId) {
+    params.push(options.customerId);
+    conditions.push(`o.customer_id = $${params.length}`);
+  }
+  if (options.productId) {
+    params.push(options.productId);
+    conditions.push(`EXISTS (
+      SELECT 1
+      FROM order_items AS filtered_items
+      WHERE filtered_items.org_id = o.org_id
+        AND filtered_items.order_id = o.order_id
+        AND filtered_items.product_id = $${params.length}
+    )`);
+  }
+  if (cursor) {
+    params.push(cursor.orderDate);
+    const dateParam = params.length;
+    params.push(cursor.orderId);
+    const idParam = params.length;
+    conditions.push(
+      `(o.order_date, o.order_id) < ($${dateParam}::date, $${idParam}::text)`,
+    );
+  }
+
+  params.push(limit + 1);
+  const limitParam = params.length;
+
+  const sql = `
+    SELECT
+      o.order_id,
+      to_char(o.order_date, 'YYYY-MM-DD') AS order_date,
+      o.customer_id,
+      customers.name AS customer_name,
+      customers.city AS customer_city,
+      COUNT(order_items.product_id)::int AS item_count,
+      COALESCE(SUM(order_items.quantity), 0)::int AS units,
+      COALESCE(SUM(order_items.quantity * order_items.unit_price), 0)::numeric(12, 2) AS revenue
+    FROM orders AS o
+    JOIN customers
+      ON customers.org_id = o.org_id
+     AND customers.customer_id = o.customer_id
+    LEFT JOIN order_items
+      ON order_items.org_id = o.org_id
+     AND order_items.order_id = o.order_id
+    WHERE ${conditions.join("\n      AND ")}
+    GROUP BY
+      o.org_id,
+      o.order_id,
+      o.order_date,
+      o.customer_id,
+      customers.name,
+      customers.city
+    ORDER BY o.order_date DESC, o.order_id DESC
+    LIMIT $${limitParam};
+  `;
+
+  return { sql, params };
+}
+
 export async function describeSchema(
   env: Env,
   _identity: Identity,
 ): Promise<SalesToolResult> {
   try {
-    const tables = await withDatabase(env, (client) =>
-      readOnly(client, async () => {
+    const tables = await forTenant(
+      env,
+      _identity,
+      async (client) => {
         const columns = await client.query<SchemaColumnRow>(`
           SELECT
             namespaces.nspname AS schema_name,
@@ -392,7 +472,8 @@ export async function describeSchema(
         }
 
         return Array.from(byName.values());
-      }),
+      },
+      { readOnly: true },
     );
 
     if (tables.length === 0) {
@@ -453,14 +534,17 @@ export async function answerBusinessQuestion(
   }
 
   try {
-    const rows = await withDatabase(env, (client) =>
-      readOnly(client, async () => {
+    const rows = await forTenant(
+      env,
+      identity,
+      async (client) => {
         const result = await client.query<QueryResultRow>(
           definition.normalizedSql,
           [identity.orgId],
         );
         return result.rows;
-      }),
+      },
+      { readOnly: true },
     );
 
     const preview = rows
@@ -517,79 +601,17 @@ export async function listOrders(
   }
 
   const limit = options.limit ?? 20;
-  const params: Array<string | number> = [identity.orgId];
-  const conditions = ["o.org_id = $1"];
-
-  if (options.fromDate) {
-    params.push(options.fromDate);
-    conditions.push(`o.order_date >= $${params.length}::date`);
-  }
-  if (options.toDate) {
-    params.push(options.toDate);
-    conditions.push(`o.order_date <= $${params.length}::date`);
-  }
-  if (options.customerId) {
-    params.push(options.customerId);
-    conditions.push(`o.customer_id = $${params.length}`);
-  }
-  if (options.productId) {
-    params.push(options.productId);
-    conditions.push(`EXISTS (
-      SELECT 1
-      FROM order_items AS filtered_items
-      WHERE filtered_items.org_id = o.org_id
-        AND filtered_items.order_id = o.order_id
-        AND filtered_items.product_id = $${params.length}
-    )`);
-  }
-  if (cursor) {
-    params.push(cursor.orderDate);
-    const dateParam = params.length;
-    params.push(cursor.orderId);
-    const idParam = params.length;
-    conditions.push(
-      `(o.order_date, o.order_id) < ($${dateParam}::date, $${idParam}::text)`,
-    );
-  }
-
-  params.push(limit + 1);
-  const limitParam = params.length;
-
-  const sql = `
-    SELECT
-      o.order_id,
-      to_char(o.order_date, 'YYYY-MM-DD') AS order_date,
-      o.customer_id,
-      customers.name AS customer_name,
-      customers.city AS customer_city,
-      COUNT(order_items.product_id)::int AS item_count,
-      COALESCE(SUM(order_items.quantity), 0)::int AS units,
-      COALESCE(SUM(order_items.quantity * order_items.unit_price), 0)::numeric(12, 2) AS revenue
-    FROM orders AS o
-    JOIN customers
-      ON customers.org_id = o.org_id
-     AND customers.customer_id = o.customer_id
-    LEFT JOIN order_items
-      ON order_items.org_id = o.org_id
-     AND order_items.order_id = o.order_id
-    WHERE ${conditions.join("\n      AND ")}
-    GROUP BY
-      o.org_id,
-      o.order_id,
-      o.order_date,
-      o.customer_id,
-      customers.name,
-      customers.city
-    ORDER BY o.order_date DESC, o.order_id DESC
-    LIMIT $${limitParam};
-  `;
+  const { sql, params } = buildListOrdersQuery(identity.orgId, options, cursor);
 
   try {
-    const rows = await withDatabase(env, (client) =>
-      readOnly(client, async () => {
+    const rows = await forTenant(
+      env,
+      identity,
+      async (client) => {
         const result = await client.query<OrderRow>(sql, params);
         return result.rows;
-      }),
+      },
+      { readOnly: true },
     );
 
     const hasMore = rows.length > limit;
@@ -652,14 +674,17 @@ export async function getSalesSummary(
   }
 
   try {
-    const rows = await withDatabase(env, (client) =>
-      readOnly(client, async () => {
+    const rows = await forTenant(
+      env,
+      identity,
+      async (client) => {
         const result = await client.query<QueryResultRow>(
           definition.normalizedSql,
           [identity.orgId],
         );
         return result.rows;
-      }),
+      },
+      { readOnly: true },
     );
 
     const preview = rows.map((row) => JSON.stringify(row)).join("\n");
@@ -710,112 +735,101 @@ export async function createOrder(
   }
 
   try {
-    const created = await withDatabase(env, (client) =>
-      transaction(client, async () => {
-        const customer = await client.query<CustomerNameRow>(
-          `SELECT customer_id, name
-           FROM customers
-           WHERE org_id = $1 AND customer_id = $2`,
-          [identity.orgId, options.customerId],
+    const created = await forTenant(env, identity, async (client) => {
+      const customer = await client.query<CustomerNameRow>(
+        createOrderSql.findCustomer,
+        [identity.orgId, options.customerId],
+      );
+      const customerRow = customer.rows[0];
+      if (!customerRow) {
+        throw new CreateOrderError(
+          `Customer "${options.customerId}" was not found for this company.`,
         );
-        const customerRow = customer.rows[0];
-        if (!customerRow) {
+      }
+
+      const existing = await client.query(createOrderSql.findExistingOrder, [
+        identity.orgId,
+        options.orderId,
+      ]);
+      if (existing.rows.length > 0) {
+        throw new CreateOrderError(
+          `Order "${options.orderId}" already exists for this company.`,
+        );
+      }
+
+      await client.query(createOrderSql.insertOrder, [
+        identity.orgId,
+        options.orderId,
+        options.customerId,
+        options.orderDate,
+      ]);
+
+      const products = await client.query<ProductPriceRow>(
+        createOrderSql.findProducts,
+        [identity.orgId, productIds],
+      );
+      const priceById = new Map(
+        products.rows.map((row) => [row.product_id, row]),
+      );
+      const missing = productIds.filter((productId) => !priceById.has(productId));
+      if (missing.length > 0) {
+        throw new CreateOrderError(
+          `Product${missing.length === 1 ? "" : "s"} not found for this company: ${missing.join(", ")}.`,
+        );
+      }
+
+      const items: Array<{
+        product_id: string;
+        product_name: string;
+        quantity: number;
+        unit_price: string;
+        line_total: string;
+      }> = [];
+      for (const item of options.items) {
+        const product = priceById.get(item.productId);
+        if (!product) {
           throw new CreateOrderError(
-            `Customer "${options.customerId}" was not found for this company.`,
+            `Product "${item.productId}" was not found for this company.`,
           );
         }
-
-        const existing = await client.query(
-          `SELECT 1
-           FROM orders
-           WHERE org_id = $1 AND order_id = $2`,
-          [identity.orgId, options.orderId],
+        const inserted = await client.query<OrderItemRow>(
+          createOrderSql.insertOrderItem,
+          [identity.orgId, options.orderId, item.productId, item.quantity],
         );
-        if (existing.rows.length > 0) {
+        const row = inserted.rows[0];
+        if (!row) {
           throw new CreateOrderError(
-            `Order "${options.orderId}" already exists for this company.`,
+            `Product "${item.productId}" was not found for this company.`,
           );
         }
+        const lineTotal = (
+          Number(row.unit_price) * row.quantity
+        ).toFixed(2);
+        items.push({
+          product_id: row.product_id,
+          product_name: product.name,
+          quantity: row.quantity,
+          unit_price: row.unit_price,
+          line_total: lineTotal,
+        });
+      }
 
-        await client.query(
-          `INSERT INTO orders (org_id, order_id, customer_id, order_date)
-           VALUES ($1, $2, $3, $4::date)`,
-          [identity.orgId, options.orderId, options.customerId, options.orderDate],
-        );
+      const total = items
+        .reduce((sum, item) => sum + Number(item.line_total), 0)
+        .toFixed(2);
+      const units = items.reduce((sum, item) => sum + item.quantity, 0);
 
-        const products = await client.query<ProductPriceRow>(
-          `SELECT product_id, name, list_price
-           FROM products
-           WHERE org_id = $1 AND product_id = ANY($2::text[])`,
-          [identity.orgId, productIds],
-        );
-        const priceById = new Map(
-          products.rows.map((row) => [row.product_id, row]),
-        );
-        const missing = productIds.filter((productId) => !priceById.has(productId));
-        if (missing.length > 0) {
-          throw new CreateOrderError(
-            `Product${missing.length === 1 ? "" : "s"} not found for this company: ${missing.join(", ")}.`,
-          );
-        }
-
-        const items: Array<{
-          product_id: string;
-          product_name: string;
-          quantity: number;
-          unit_price: string;
-          line_total: string;
-        }> = [];
-        for (const item of options.items) {
-          const product = priceById.get(item.productId);
-          if (!product) {
-            throw new CreateOrderError(
-              `Product "${item.productId}" was not found for this company.`,
-            );
-          }
-          const inserted = await client.query<OrderItemRow>(
-            `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
-             SELECT $1, $2, $3, $4, products.list_price
-             FROM products
-             WHERE products.org_id = $1 AND products.product_id = $3
-             RETURNING product_id, quantity, unit_price`,
-            [identity.orgId, options.orderId, item.productId, item.quantity],
-          );
-          const row = inserted.rows[0];
-          if (!row) {
-            throw new CreateOrderError(
-              `Product "${item.productId}" was not found for this company.`,
-            );
-          }
-          const lineTotal = (
-            Number(row.unit_price) * row.quantity
-          ).toFixed(2);
-          items.push({
-            product_id: row.product_id,
-            product_name: product.name,
-            quantity: row.quantity,
-            unit_price: row.unit_price,
-            line_total: lineTotal,
-          });
-        }
-
-        const total = items
-          .reduce((sum, item) => sum + Number(item.line_total), 0)
-          .toFixed(2);
-        const units = items.reduce((sum, item) => sum + item.quantity, 0);
-
-        return {
-          order_id: options.orderId,
-          order_date: options.orderDate,
-          customer_id: customerRow.customer_id,
-          customer_name: customerRow.name,
-          items,
-          item_count: items.length,
-          units,
-          total,
-        };
-      }),
-    );
+      return {
+        order_id: options.orderId,
+        order_date: options.orderDate,
+        customer_id: customerRow.customer_id,
+        customer_name: customerRow.name,
+        items,
+        item_count: items.length,
+        units,
+        total,
+      };
+    });
 
     const itemPreview = created.items
       .map(
@@ -861,8 +875,10 @@ export async function compareDesigns(
   }
 
   try {
-    const compared = await withDatabase(env, (client) =>
-      readOnly(client, async () => {
+    const compared = await forTenant(
+      env,
+      identity,
+      async (client) => {
         const flat = await client.query<QueryResultRow>(
           definition.flatSql,
           [identity.orgId],
@@ -872,11 +888,11 @@ export async function compareDesigns(
           [identity.orgId],
         );
         const audit = await client.query<CompareAuditRow>(
-          compareAuditSql,
+          designComparisonSql.audit,
           [identity.orgId],
         );
         const conflicts = await client.query<CityConflictRow>(
-          cityConflictSql,
+          designComparisonSql.cityConflicts,
           [identity.orgId],
         );
 
@@ -886,7 +902,8 @@ export async function compareDesigns(
           audit: audit.rows[0],
           cityConflicts: conflicts.rows,
         };
-      }),
+      },
+      { readOnly: true },
     );
 
     if (!compared.audit) {

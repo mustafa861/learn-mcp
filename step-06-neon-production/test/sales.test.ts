@@ -1,7 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { env } from "cloudflare:workers";
 import type { QueryResultRow } from "pg";
-import { withDatabase, type DbClient } from "../src/db.js";
 import type { Identity } from "../src/identity.js";
 import {
   answerBusinessQuestion,
@@ -17,15 +15,13 @@ import {
   type SalesToolResult,
 } from "../src/sales.js";
 import { businessQuestionNames } from "../src/sales-questions.js";
-
-const testDatabaseValue = (env as unknown as Record<string, unknown>).TEST_DATABASE_URL;
-if (typeof testDatabaseValue !== "string" || testDatabaseValue.trim() === "") {
-  throw new Error(
-    "TEST_DATABASE_URL is required in the test environment. Add it to .dev.vars or the environment.",
-  );
-}
-const testDatabaseUrl = testDatabaseValue.trim();
-const testEnv = { DATABASE_URL: testDatabaseUrl } as Env;
+import {
+  setTenant,
+  testEnv,
+  withOwnerClient,
+  withOwnerTenant,
+  type TestClient,
+} from "./support.js";
 
 const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 const prefix = `test_step06_${runId}`;
@@ -146,17 +142,11 @@ function structuredContent<T>(result: SalesToolResult): T {
   return result.structuredContent as T;
 }
 
-async function withTransaction(work: (client: DbClient) => Promise<void>): Promise<void> {
-  await withDatabase(testEnv, async (client) => {
-    await client.query("BEGIN");
-    try {
-      await work(client);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    }
-  });
+async function withTransaction(
+  orgId: string,
+  work: (client: TestClient) => Promise<void>,
+): Promise<void> {
+  await withOwnerTenant(orgId, work);
 }
 
 async function expectDatabaseError(
@@ -177,42 +167,132 @@ async function expectDatabaseError(
 }
 
 async function copyDemoData(orgId: string): Promise<void> {
-  await withTransaction(async (client) => {
-    await client.query(
-      `INSERT INTO categories (org_id, category_id, name)
-       SELECT $1, category_id, name
-       FROM categories
-       WHERE org_id = $2`,
-      [orgId, "org_demo"],
-    );
-    await client.query(
-      `INSERT INTO products (org_id, product_id, name, category_id, list_price)
-       SELECT $1, product_id, name, category_id, list_price
-       FROM products
-       WHERE org_id = $2`,
-      [orgId, "org_demo"],
-    );
-    await client.query(
-      `INSERT INTO customers (org_id, customer_id, name, email, city)
-       SELECT $1, customer_id, name, email, city
-       FROM customers
-       WHERE org_id = $2`,
-      [orgId, "org_demo"],
-    );
-    await client.query(
-      `INSERT INTO orders (org_id, order_id, customer_id, order_date)
-       SELECT $1, order_id, customer_id, order_date
-       FROM orders
-       WHERE org_id = $2`,
-      [orgId, "org_demo"],
-    );
-    await client.query(
-      `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
-       SELECT $1, order_id, product_id, quantity, unit_price
-       FROM order_items
-       WHERE org_id = $2`,
-      [orgId, "org_demo"],
-    );
+  await withOwnerClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      await setTenant(client, "org_demo");
+      const categories = await client.query<{ category_id: string; name: string }>(
+        `SELECT category_id, name
+         FROM categories
+         WHERE org_id = 'org_demo'
+         ORDER BY category_id`,
+      );
+      const products = await client.query<{
+        product_id: string;
+        name: string;
+        category_id: string;
+        list_price: string;
+      }>(
+        `SELECT product_id, name, category_id, list_price::text AS list_price
+         FROM products
+         WHERE org_id = 'org_demo'
+         ORDER BY product_id`,
+      );
+      const customers = await client.query<{
+        customer_id: string;
+        name: string;
+        email: string;
+        city: string;
+      }>(
+        `SELECT customer_id, name, email, city
+         FROM customers
+         WHERE org_id = 'org_demo'
+         ORDER BY customer_id`,
+      );
+      const orders = await client.query<{
+        order_id: string;
+        customer_id: string;
+        order_date: string;
+      }>(
+        `SELECT order_id, customer_id, order_date::text AS order_date
+         FROM orders
+         WHERE org_id = 'org_demo'
+         ORDER BY order_id`,
+      );
+      const orderItems = await client.query<{
+        order_id: string;
+        product_id: string;
+        quantity: number;
+        unit_price: string;
+      }>(
+        `SELECT order_id, product_id, quantity, unit_price::text AS unit_price
+         FROM order_items
+         WHERE org_id = 'org_demo'
+         ORDER BY order_id, product_id`,
+      );
+
+      await setTenant(client, orgId);
+      await client.query(
+        `INSERT INTO categories (org_id, category_id, name)
+         SELECT $1::text, source.category_id, source.name
+         FROM unnest($2::text[], $3::text[]) AS source(category_id, name)
+         ON CONFLICT DO NOTHING`,
+        [
+          orgId,
+          categories.rows.map((row) => row.category_id),
+          categories.rows.map((row) => row.name),
+        ],
+      );
+      await client.query(
+        `INSERT INTO products (org_id, product_id, name, category_id, list_price)
+         SELECT $1::text, source.product_id, source.name, source.category_id, source.list_price
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::numeric[])
+           AS source(product_id, name, category_id, list_price)
+         ON CONFLICT DO NOTHING`,
+        [
+          orgId,
+          products.rows.map((row) => row.product_id),
+          products.rows.map((row) => row.name),
+          products.rows.map((row) => row.category_id),
+          products.rows.map((row) => row.list_price),
+        ],
+      );
+      await client.query(
+        `INSERT INTO customers (org_id, customer_id, name, email, city)
+         SELECT $1::text, source.customer_id, source.name, source.email, source.city
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[])
+           AS source(customer_id, name, email, city)
+         ON CONFLICT DO NOTHING`,
+        [
+          orgId,
+          customers.rows.map((row) => row.customer_id),
+          customers.rows.map((row) => row.name),
+          customers.rows.map((row) => row.email),
+          customers.rows.map((row) => row.city),
+        ],
+      );
+      await client.query(
+        `INSERT INTO orders (org_id, order_id, customer_id, order_date)
+         SELECT $1::text, source.order_id, source.customer_id, source.order_date
+         FROM unnest($2::text[], $3::text[], $4::date[])
+           AS source(order_id, customer_id, order_date)
+         ON CONFLICT DO NOTHING`,
+        [
+          orgId,
+          orders.rows.map((row) => row.order_id),
+          orders.rows.map((row) => row.customer_id),
+          orders.rows.map((row) => row.order_date),
+        ],
+      );
+      await client.query(
+        `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
+         SELECT $1::text, source.order_id, source.product_id, source.quantity, source.unit_price
+         FROM unnest($2::text[], $3::text[], $4::int[], $5::numeric[])
+           AS source(order_id, product_id, quantity, unit_price)
+         ON CONFLICT DO NOTHING`,
+        [
+          orgId,
+          orderItems.rows.map((row) => row.order_id),
+          orderItems.rows.map((row) => row.product_id),
+          orderItems.rows.map((row) => row.quantity),
+          orderItems.rows.map((row) => row.unit_price),
+        ],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
   });
 }
 
@@ -223,7 +303,7 @@ async function seedSmallTenant(
   unitPrice: string,
   listPrice = "50.00",
 ): Promise<void> {
-  await withTransaction(async (client) => {
+  await withTransaction(orgId, async (client) => {
     await client.query(
       "INSERT INTO categories (org_id, category_id, name) VALUES ($1, 'CAT-TEST', 'Test Category')",
       [orgId],
@@ -252,7 +332,7 @@ async function seedSmallTenant(
 }
 
 async function seedOrdersTenant(orgId: string): Promise<void> {
-  await withTransaction(async (client) => {
+  await withTransaction(orgId, async (client) => {
     await client.query(
       `INSERT INTO categories (org_id, category_id, name)
        VALUES
@@ -303,7 +383,7 @@ async function seedOrdersTenant(orgId: string): Promise<void> {
 }
 
 async function seedForeignTenant(orgId: string): Promise<void> {
-  await withTransaction(async (client) => {
+  await withTransaction(orgId, async (client) => {
     await client.query(
       "INSERT INTO categories (org_id, category_id, name) VALUES ($1, 'CAT-FOREIGN', 'Foreign Category')",
       [orgId],
@@ -325,7 +405,7 @@ async function readOrderState(
   orgId: string,
   orderId: string,
 ): Promise<{ orders: number; items: number }> {
-  return withDatabase(testEnv, async (client) => {
+  return withOwnerTenant(orgId, async (client) => {
     const orders = await client.query<{ count: number }>(
       `SELECT COUNT(*)::int AS count
        FROM orders
@@ -346,7 +426,7 @@ async function readOrderState(
 }
 
 async function readPricePair(): Promise<{ list_price: string; unit_price: string }> {
-  return withDatabase(testEnv, async (client) => {
+  return withOwnerTenant(priceOrg, async (client) => {
     const result = await client.query<{ list_price: string; unit_price: string }>(
       `SELECT products.list_price::text AS list_price,
               order_items.unit_price::text AS unit_price
@@ -367,7 +447,7 @@ beforeAll(async () => {
   await copyDemoData(demoOrg);
   await seedSmallTenant(tenantA, "2025-01-15", 2, "10.00");
   await seedSmallTenant(tenantB, "2025-02-20", 5, "99.00");
-  await withTransaction(async (client) => {
+  await withTransaction(tenantB, async (client) => {
     await client.query(
       "INSERT INTO categories (org_id, category_id, name) VALUES ($1, 'CAT-ONLY-B', 'Only Tenant B')",
       [tenantB],
@@ -386,23 +466,37 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await withTransaction(async (client) => {
-    await client.query("DELETE FROM order_items WHERE org_id = ANY($1::text[])", [trackedOrgIds]);
-    await client.query("DELETE FROM orders WHERE org_id = ANY($1::text[])", [trackedOrgIds]);
-    await client.query("DELETE FROM products WHERE org_id = ANY($1::text[])", [trackedOrgIds]);
-    await client.query("DELETE FROM categories WHERE org_id = ANY($1::text[])", [trackedOrgIds]);
-    await client.query("DELETE FROM customers WHERE org_id = ANY($1::text[])", [trackedOrgIds]);
+  await withOwnerClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      for (const orgId of trackedOrgIds) {
+        await setTenant(client, orgId);
+        await client.query("DELETE FROM order_items WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM orders WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM products WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM categories WHERE org_id = $1", [orgId]);
+        await client.query("DELETE FROM customers WHERE org_id = $1", [orgId]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
   });
 });
 
 describe("schema, migrations, and constraints", () => {
-  it("applies all four migrations and keeps the demo counts", async () => {
-    const versions = await withDatabase(testEnv, async (client) => {
-      const result = await client.query<{ version: string }>(
-        "SELECT version FROM schema_migrations ORDER BY version",
-      );
-      return result.rows.map((row) => row.version);
-    });
+  it("applies all migrations and keeps the demo counts", async () => {
+    const versions = await withOwnerTenant(
+      demoOrg,
+      async (client) => {
+        const result = await client.query<{ version: string }>(
+          "SELECT version FROM schema_migrations ORDER BY version",
+        );
+        return result.rows.map((row) => row.version);
+      },
+      { readOnly: true },
+    );
 
     expect(versions).toEqual(
       expect.arrayContaining([
@@ -410,22 +504,28 @@ describe("schema, migrations, and constraints", () => {
         "0002_first_normal_form.sql",
         "0003_second_normal_form.sql",
         "0004_third_normal_form.sql",
+        "0005_connector_role.sql",
+        "0006_row_level_security.sql",
       ]),
     );
 
-    const counts = await withDatabase(testEnv, async (client) => {
-      const result = await client.query<SchemaCountsRow>(`
-        SELECT
-          (SELECT COUNT(*)::int FROM staging.flat_sales) AS flat_sales,
-          (SELECT COUNT(*)::int FROM staging.sales_1nf) AS sales_1nf,
-          (SELECT COUNT(*)::int FROM order_items WHERE org_id = 'org_demo') AS demo_order_items,
-          (SELECT COUNT(*)::int FROM orders WHERE org_id = 'org_demo') AS demo_orders,
-          (SELECT COUNT(*)::int FROM customers WHERE org_id = 'org_demo') AS demo_customers,
-          (SELECT COUNT(*)::int FROM products WHERE org_id = 'org_demo') AS demo_products,
-          (SELECT COUNT(*)::int FROM categories WHERE org_id = 'org_demo') AS demo_categories
-      `);
-      return result.rows[0];
-    });
+    const counts = await withOwnerTenant(
+      demoOrg,
+      async (client) => {
+        const result = await client.query<SchemaCountsRow>(`
+          SELECT
+            (SELECT COUNT(*)::int FROM staging.flat_sales) AS flat_sales,
+            (SELECT COUNT(*)::int FROM staging.sales_1nf) AS sales_1nf,
+            (SELECT COUNT(*)::int FROM order_items WHERE org_id = 'org_demo') AS demo_order_items,
+            (SELECT COUNT(*)::int FROM orders WHERE org_id = 'org_demo') AS demo_orders,
+            (SELECT COUNT(*)::int FROM customers WHERE org_id = 'org_demo') AS demo_customers,
+            (SELECT COUNT(*)::int FROM products WHERE org_id = 'org_demo') AS demo_products,
+            (SELECT COUNT(*)::int FROM categories WHERE org_id = 'org_demo') AS demo_categories
+        `);
+        return result.rows[0];
+      },
+      { readOnly: true },
+    );
 
     expect(counts).toMatchObject({
       flat_sales: 60,
@@ -484,7 +584,7 @@ describe("schema, migrations, and constraints", () => {
 
   it("enforces checks, unique keys, and composite tenant foreign keys", async () => {
     await expectDatabaseError("23514", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(constraintOrg, (client) =>
         client.query(
           "INSERT INTO categories (org_id, category_id, name) VALUES ($1, 'CAT-BAD', '')",
           [constraintOrg],
@@ -492,7 +592,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23514", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(constraintOrg, (client) =>
         client.query(
           `INSERT INTO customers (org_id, customer_id, name, email, city)
            VALUES ($1, 'CUST-BAD', 'Bad Email', 'not-an-email', 'Lahore')`,
@@ -501,7 +601,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23514", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(constraintOrg, (client) =>
         client.query(
           `INSERT INTO products (org_id, product_id, name, category_id, list_price)
            VALUES ($1, 'PROD-BAD', 'Negative Price', 'CAT-TEST', -0.01)`,
@@ -510,7 +610,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23514", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(constraintOrg, (client) =>
         client.query(
           `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
            VALUES ($1, 'ORD-TEST', 'PROD-TEST', 0, 5.00)`,
@@ -519,7 +619,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23503", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(constraintOrg, (client) =>
         client.query(
           `INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price)
            VALUES ($1, 'ORD-MISSING', 'PROD-TEST', 1, 5.00)`,
@@ -528,7 +628,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23505", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(constraintOrg, (client) =>
         client.query(
           `INSERT INTO customers (org_id, customer_id, name, email, city)
            VALUES ($1, 'CUST-DUP', 'Duplicate Email', 'test@example.com', 'Karachi')`,
@@ -537,7 +637,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23503", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(tenantA, (client) =>
         client.query(
           `INSERT INTO products (org_id, product_id, name, category_id, list_price)
            VALUES ($1, 'PROD-CROSS', 'Cross Tenant', 'CAT-ONLY-B', 10.00)`,
@@ -546,7 +646,7 @@ describe("schema, migrations, and constraints", () => {
       ),
     );
     await expectDatabaseError("23503", () =>
-      withDatabase(testEnv, (client) =>
+      withOwnerTenant(tenantA, (client) =>
         client.query(
           `INSERT INTO orders (org_id, order_id, customer_id, order_date)
            VALUES ($1, 'ORD-CROSS', 'CUST-ONLY-B', DATE '2025-05-01')`,
@@ -564,7 +664,7 @@ describe("pricing", () => {
       unit_price: "12.34",
     });
 
-    await withTransaction(async (client) => {
+    await withTransaction(priceOrg, async (client) => {
       await client.query(
         `UPDATE products
          SET list_price = $2
@@ -602,16 +702,24 @@ describe("sales tools", () => {
     expect(dataB.rows[0]).toMatchObject({ month: "2025-02", orders: 1 });
     expect(Number(dataB.rows[0]?.revenue)).toBe(495);
 
-    const sameOrderIds = await withDatabase(testEnv, async (client) => {
-      const result = await client.query<{ count: number }>(
-        `SELECT COUNT(*)::int AS count
-         FROM orders
-         WHERE org_id = ANY($1::text[]) AND order_id = 'ORD-TEST'`,
-        [[tenantA, tenantB]],
-      );
-      return result.rows[0]?.count;
-    });
-    expect(sameOrderIds).toBe(2);
+    const sameOrderIds = await Promise.all(
+      [tenantA, tenantB].map((orgId) =>
+        withOwnerTenant(
+          orgId,
+          async (client) => {
+            const result = await client.query<{ count: number }>(
+              `SELECT COUNT(*)::int AS count
+               FROM orders
+               WHERE org_id = $1 AND order_id = 'ORD-TEST'`,
+              [orgId],
+            );
+            return result.rows[0]?.count ?? 0;
+          },
+          { readOnly: true },
+        ),
+      ),
+    );
+    expect(sameOrderIds).toEqual([1, 1]);
   });
 
   it("answers all ten fixed questions for the demo company", async () => {
@@ -921,7 +1029,7 @@ describe("create_order", () => {
     ]);
     expect(result.content[0]?.text).toContain("Created order ORD-NEW");
 
-    const stored = await withDatabase(testEnv, async (client) => {
+    const stored = await withOwnerTenant(writeOrg, async (client) => {
       const query = await client.query<{ unit_price: string; quantity: number }>(
         `SELECT unit_price::text AS unit_price, quantity
          FROM order_items
