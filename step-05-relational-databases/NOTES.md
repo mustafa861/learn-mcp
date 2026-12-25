@@ -2,7 +2,7 @@ Live /mcp URL: https://learn-mcp-step-05.muhammadmustafa07.workers.dev/mcp
 
 # Step 05: Relational databases
 
-Practice: 1 _, 2 _, 3 _, 4 _, 5 _, 6 _, 7 _, 8 _, 9 _, 10 _, 11 _, 12 _, 13 _, 14 _, 15 _
+Practice: 1 C, 2 A, 3 D, 4 B, 5 A, 6 C, 7 B, 8 D, 9 A, 10 C, 11 D, 12 C, 13 B, 14 B, 15 A
 
 ## What changed
 
