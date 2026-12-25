@@ -66,7 +66,7 @@ For clients that don't show resources/prompts:
 2. Connect to the URL
 3. Test `resources/list`, `resources/read`, `prompts/list`, `prompts/get`
 
-## Reflection
+
 
 ## Reflection
 
