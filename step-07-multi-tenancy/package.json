@@ -1,0 +1,35 @@
+{
+  "name": "learn-mcp-step-06",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "wrangler types && tsc",
+    "test": "vitest run",
+    "db:migrate": "node --env-file=.dev.vars scripts/migrate.mjs",
+    "db:seed": "node --env-file=.dev.vars scripts/seed.mjs"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "^1.7.30",
+    "@better-auth/drizzle-adapter": "^1.7.30",
+    "@better-auth/mcp": "^1.7.30",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "agents": "^0.35.0",
+    "better-auth": "^1.7.30",
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.16.3",
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/node": "^22.10.1",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "^5.7.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  }
+}
