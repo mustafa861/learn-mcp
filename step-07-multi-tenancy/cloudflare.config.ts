@@ -18,7 +18,7 @@ export default defineConfig({
         id: "5633d1a4-bb66-4968-b49c-b98aea425a34",
       }),
       HYPERDRIVE: bindings.hyperdrive({
-        id: "001ade05b0894e878a7c92497f2a8a62",
+        id: "9109f7899df545efb6f8854ef306bf84",
       }),
     },
   },
