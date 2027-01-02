@@ -25,7 +25,7 @@ import {
 } from "./tenant-fixtures.js";
 
 const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-const prefix = `test_step06_matrix_${runId}`;
+const prefix = `test_step07_matrix_${runId}`;
 const actorOrg = `${prefix}_a`;
 const otherOrg = `${prefix}_b`;
 
@@ -97,7 +97,7 @@ type KeyedTableCheck = {
 };
 
 function identityFor(orgId: string): Identity {
-  return { userId: "user_test_step06", orgId, role: "member" };
+  return { userId: "user_test_step07", orgId, role: "member" };
 }
 
 function structuredContent<T>(result: SalesToolResult): T {

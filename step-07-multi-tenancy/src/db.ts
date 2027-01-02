@@ -19,8 +19,8 @@ export async function withDatabase<T>(
 
   const client = new Client({
     connectionString,
-    application_name: "learn-mcp-step-06",
-    connectionTimeoutMillis: 10_000,
+    application_name: "learn-mcp-step-07",
+    connectionTimeoutMillis: 30_000,
   });
 
   client.on("error", () => {

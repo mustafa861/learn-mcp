@@ -29,7 +29,7 @@ const businessQuestionInput = z.object({
 
 export function createMcpServer(env: Env, identity: Identity): McpServer {
   const server = new McpServer({
-    name: "learn-mcp-step-06",
+    name: "learn-mcp-step-07",
     version: "1.0.0",
   });
 

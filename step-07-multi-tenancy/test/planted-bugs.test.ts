@@ -9,7 +9,7 @@ import {
 } from "./tenant-fixtures.js";
 
 const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-const prefix = `test_step06_planted_${runId}`;
+const prefix = `test_step07_planted_${runId}`;
 const actorOrg = `${prefix}_a`;
 const otherOrg = `${prefix}_b`;
 

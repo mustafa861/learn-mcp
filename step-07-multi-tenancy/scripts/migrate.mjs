@@ -7,7 +7,7 @@ import pg from "pg";
 const { Client } = pg;
 
 const DEFAULT_MIGRATIONS_DIR = fileURLToPath(new URL("../db/migrations/", import.meta.url));
-const LOCK_KEY = "learn_mcp_step_06_migrations";
+const LOCK_KEY = "learn_mcp_step_07_migrations";
 
 function safeMessage(error, connectionString) {
   const message = error instanceof Error ? error.message : String(error);

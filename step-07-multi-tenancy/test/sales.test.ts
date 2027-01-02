@@ -24,7 +24,7 @@ import {
 } from "./support.js";
 
 const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-const prefix = `test_step06_${runId}`;
+const prefix = `test_step07_${runId}`;
 const demoOrg = `${prefix}_demo`;
 const tenantA = `${prefix}_tenant_a`;
 const tenantB = `${prefix}_tenant_b`;
@@ -133,7 +133,7 @@ type SchemaCountsRow = QueryResultRow & {
 };
 
 function identityFor(orgId: string): Identity {
-  return { userId: "user_test_step06", orgId, role: "member" };
+  return { userId: "user_test_step07", orgId, role: "member" };
 }
 
 function structuredContent<T>(result: SalesToolResult): T {

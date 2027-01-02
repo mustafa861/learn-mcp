@@ -71,7 +71,7 @@ async function withDatabaseClient<T>(
 ): Promise<T> {
   const client = new Client({
     connectionString: testDatabaseUrl,
-    application_name: "learn-mcp-step-06-connector-role-test",
+    application_name: "learn-mcp-step-07-connector-role-test",
     connectionTimeoutMillis: 10_000,
   });
   client.on("error", () => {

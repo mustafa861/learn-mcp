@@ -37,7 +37,7 @@ async function withClient<T>(
 ): Promise<T> {
   const client = new Client({
     connectionString,
-    application_name: "learn-mcp-step-06-test",
+    application_name: "learn-mcp-step-07-test",
     connectionTimeoutMillis: 10_000,
   });
   client.on("error", () => {

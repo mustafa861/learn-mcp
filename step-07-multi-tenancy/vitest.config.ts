@@ -69,6 +69,12 @@ if (hyperdriveConnectionString) {
   process.env[HYPERDRIVE_ENV] = hyperdriveConnectionString;
 }
 
+const testBindings: Record<string, string> = {};
+for (const name of ["TEST_DATABASE_URL", "TEST_CONNECTOR_DATABASE_URL"]) {
+  const value = (process.env[name] || devVars[name] || "").trim();
+  if (value) testBindings[name] = value;
+}
+
 const nodeBuiltins = [
   ...new Set(
     builtinModules.flatMap((name) => {
@@ -81,8 +87,9 @@ const nodeBuiltins = [
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: {
-        configPath: "./wrangler.toml",
+      config: true,
+      miniflare: {
+        bindings: testBindings,
       },
     }),
   ],

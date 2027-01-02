@@ -1,12 +1,12 @@
 {
-  "name": "learn-mcp-step-06",
+  "name": "learn-mcp-step-07",
   "version": "1.0.0",
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "wrangler types && tsc",
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types && tsc",
     "test": "vitest run",
     "db:migrate": "node --env-file=.dev.vars scripts/migrate.mjs",
     "db:seed": "node --env-file=.dev.vars scripts/seed.mjs"
@@ -23,13 +23,15 @@
     "zod": "4.6.6"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@cloudflare/vitest-plugin": "^1.10.3",
     "@cloudflare/workers-types": "^5.20261203.1",
     "@types/node": "^22.10.1",
     "@types/pg": "^8.23.1",
+    "cf": "^1.4.0",
     "drizzle-kit": "^0.31.11",
     "typescript": "^5.7.2",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.173.1"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }
