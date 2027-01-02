@@ -15,10 +15,10 @@ export default defineConfig({
       BETTER_AUTH_SECRET: bindings.secret(),
       DB: bindings.d1({
         name: "learn-mcp-step-07-auth",
-        id: "REPLACE_WITH_LEARN_MCP_STEP_07_D1_DATABASE_ID",
+        id: "5633d1a4-bb66-4968-b49c-b98aea425a34",
       }),
       HYPERDRIVE: bindings.hyperdrive({
-        id: "REPLACE_WITH_LEARN_MCP_STEP_07_HYPERDRIVE_ID",
+        id: "001ade05b0894e878a7c92497f2a8a62",
       }),
     },
   },
